@@ -23,6 +23,8 @@
 #include "wallcharger.h"
 #include "game.h"
 
+#include "shake.h" // customn
+
 class CHealthKit : public CItem
 {
 public:
@@ -69,6 +71,7 @@ bool CHealthKit::MyTouch( CBasePlayer *pPlayer )
 	{
 		if (healed) {
 			pPlayer->SetSuitUpdate("!HEV_MEDKIT", FALSE, SUIT_NEXT_IN_30SEC);//-pcklog1
+			UTIL_ScreenFade(pPlayer, Vector(250, 250, 250), 0.4f, 0.2f, 130, FFADE_IN, false); //customn
 			NotifyPickup(pPlayer, pev->classname);
 			pPlayer->EmitSoundScript(GetSoundScript(pickupSoundScript));
 		}

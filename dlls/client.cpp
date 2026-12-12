@@ -1154,6 +1154,10 @@ void ClientPrecache()
 	PRECACHE_SOUND( "common/npc_step3.wav" );
 	PRECACHE_SOUND( "common/npc_step4.wav" );
 
+	PRECACHE_SOUND("ambience/custom/divegear.wav"); // big dog
+	PRECACHE_SOUND("ambience/custom/underwaterloop.wav");
+	PRECACHE_SOUND("player/pl_jumpland2.wav"); // sponge bob customn
+
 	const char defaultMaterial = g_MaterialRegistry.DefaultMaterial();
 	const char fleshMaterial = g_MaterialRegistry.FleshMaterial();
 

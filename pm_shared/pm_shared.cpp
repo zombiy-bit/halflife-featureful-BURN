@@ -31,6 +31,12 @@
 #include "tex_materials.h"
 #include "util_shared.h"
 
+
+
+#include "cbase.h" // REMOVE LATER
+
+
+
 #if CLIENT_DLL
 // Spectator Mode
 int iJumpSpectator;
@@ -2356,6 +2362,9 @@ void PM_Jump()
 		{
 			PM_PlayStepSound( g_MaterialRegistry.GetMaterialStepData( pmove->chtexturetype ), 1.0f );
 		}
+
+		// Knock the screen around a little bit, temporary effect
+		//pmove->punchangle[0] = -2.0f;	// punch x axis also customn -- stupid feature so i commented it
 	}
 
 	// See if user can super long jump?
@@ -2470,9 +2479,11 @@ void PM_CheckWaterJump()
 
 void PM_CheckFalling()
 {
+
+	float fvol = 0.5f;
 	if( pmove->onground != -1 && !pmove->dead && pmove->flFallVelocity >= PLAYER_FALL_PUNCH_THRESHHOLD )
 	{
-		float fvol = 0.5f;
+		
 
 		if( pmove->waterlevel > WL_NotInWater )
 		{
@@ -2499,7 +2510,12 @@ void PM_CheckFalling()
 			fvol = 0;
 		}
 
-		if( fvol > 0.0f )
+
+	}
+
+	if (fvol > 0.0f && pmove->onground != -1 && !pmove->dead && pmove->flFallVelocity >= 50) // customn
+	{
+		if (pmove->flFallVelocity >= PLAYER_FALL_PUNCH_THRESHHOLD)
 		{
 			// Play landing step right away
 			pmove->flTimeStepSound = 0;
@@ -2507,15 +2523,25 @@ void PM_CheckFalling()
 			PM_UpdateStepSound();
 
 			// play step sound for current texture
-			PM_PlayStepSound( g_MaterialRegistry.GetMaterialStepData( pmove->chtexturetype ), fvol );
+			PM_PlayStepSound(g_MaterialRegistry.GetMaterialStepData(pmove->chtexturetype), fvol);
+		}
 
-			// Knock the screen around a little bit, temporary effect
-			pmove->punchangle[2] = pmove->flFallVelocity * 0.013f;	// punch z axis
+		// Knock the screen around a little bit, temporary effect
+		if (pmove->flFallVelocity > PLAYER_MAX_SAFE_FALL_SPEED) // for  some reason if player fell faster than safe speed then camera punch on x doesnt work
+			pmove->punchangle[2] = pmove->flFallVelocity * 0.013f;	// punch z axis also customn
+		else
+		{
+			pmove->punchangle[0] = pmove->flFallVelocity * 0.013f;	// punch x axis also customn
+			
+			
+		}
+		if (pmove->flFallVelocity > 100)
+			pmove->PM_PlaySound(CHAN_AUTO, "player/pl_jumpland2.wav", VOL_NORM, ATTN_NORM, 0, PITCH_NORM);
+			//PM_PlaySoundScript(PM_GetPlayerSoundScript(pmove->player_index, "Player.Land"));
 
-			if( pmove->punchangle[0] > 8 )
-			{
-				pmove->punchangle[0] = 8;
-			}
+		if (pmove->punchangle[0] > 8)
+		{
+			pmove->punchangle[0] = 8;
 		}
 	}
 

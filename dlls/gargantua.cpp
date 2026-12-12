@@ -502,6 +502,7 @@ protected:
 	virtual void MakeStomp(const StompParams& stompParams);
 	virtual void StompEffect();
 	virtual float FlameLength();
+	virtual float FlameYawOffset(int flameIndex) const { return 0.0f; }
 	virtual const Visual* GetWideFlameVisual();
 	virtual const Visual* GetNarrowFlameVisual();
 	virtual void BreatheSound();
@@ -856,6 +857,9 @@ void CGargantua::FlameCreate()
 			// attachment is 0 based in GetAttachment
 			GetAttachment( attach + 1, posGun, angleGun );
 
+			Vector flameAngles = pev->angles;
+			flameAngles.y += FlameYawOffset(attach);
+			UTIL_MakeVectors(flameAngles);
 			Vector vecEnd = ( gpGlobals->v_forward * FlameLength() ) + posGun;
 			UTIL_TraceLine( posGun, vecEnd, dont_ignore_monsters, edict(), &trace );
 
@@ -900,7 +904,7 @@ void CGargantua::FlameUpdate()
 		{
 			Vector vecAim = pev->angles;
 			vecAim.x += m_flameX;
-			vecAim.y += m_flameY;
+			vecAim.y += m_flameY + FlameYawOffset(i);
 
 			UTIL_MakeVectors( vecAim );
 

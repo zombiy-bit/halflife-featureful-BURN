@@ -42,6 +42,10 @@ enum
 	INVENTORY_ITEM_COUNT_CHANGED = 3
 };
 
+#ifndef AIRTANKTIME // dog1
+#define AIRTANKTIME 60
+#endif
+
 #define STRIP_WEAPONS_ONLY 0
 #define STRIP_SUIT 1
 #define STRIP_SUITLIGHT 2
@@ -123,6 +127,14 @@ CBaseEntity *FindEntityForward(CBaseEntity *pMe);
 class CBasePlayer : public CBaseMonster
 {
 public:
+
+	float m_flAirContainerTime; // dog bugged
+	float m_flNextAirContainerBreathTime;
+	float m_flAirContainerBubbleTime;
+
+	// Runtime-only state. Not saved.
+	bool m_bUnderwaterLoopPlaying;
+
 	// Spectator camera
 	void	Observer_FindNextPlayer( bool bReverse );
 	void	Observer_HandleButtons();

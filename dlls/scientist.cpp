@@ -26,6 +26,7 @@
 #include	"animation.h"
 #include	"soundent.h"
 #include	"game.h"
+#include "shake.h"//customn
 
 #define FEATURE_SCIENTIST_PLFEAR 0
 
@@ -1183,6 +1184,7 @@ void CScientist::Heal()
 		return;
 
 	m_hTargetEnt->TakeHealth(this, GetSkillValue("scientist_heal"), DMG_GENERIC );
+	UTIL_ScreenFade(m_hTargetEnt, Vector(250, 250, 250), 0.4f, 0.2f, 130, FFADE_IN, false);// customn
 	EmitSoundScript(healSoundScript);
 
 	// Don't heal again for 1 minute

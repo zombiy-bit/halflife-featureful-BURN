@@ -49,6 +49,7 @@ set (SVDLL_SOURCES
 	agrunt.cpp
 	ai_debug.cpp
 	airtank.cpp
+	aircontainer.cpp
 	aflock.cpp
 	ammo_amounts.cpp
 	ammoregistry.cpp
@@ -96,6 +97,7 @@ set (SVDLL_SOURCES
 	game.cpp
 	gamerules.cpp
 	gargantua.cpp
+	gargantua_large.cpp
 	gauss.cpp
 	genericmonster.cpp
 	geneworm.cpp
@@ -160,6 +162,7 @@ set (SVDLL_SOURCES
 	player_templates.cpp
 	player.cpp
 	playermonster.cpp
+   	prop_door_rotating.cpp
 	python.cpp
 	rat.cpp
 	rgrunt.cpp

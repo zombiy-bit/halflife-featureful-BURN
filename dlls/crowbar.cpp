@@ -33,7 +33,11 @@ enum crowbar_e
 	CROWBAR_ATTACK3HIT,
 	CROWBAR_IDLE2,
 	CROWBAR_IDLE3,
-	CROWBAR_FIRST_PICKUP = 13
+	CROWBAR_FIRST_PICKUP = 13,
+
+	// Альтернативные анимации взятия в руки
+	CROWBAR_DRAW_ALT1 = 14,
+	CROWBAR_DRAW_ALT2 = 15
 };
 
 class CCrowbar : public CConfigurableWeapon
@@ -42,6 +46,9 @@ public:
 	int WeaponId() const override { return WEAPON_CROWBAR; }
 	bool GetItemInfo(ItemInfo* p) override;
 	WeaponParameters GetDefaultParameters() const override;
+
+	// Возвращаем bool — как в CConfigurableWeapon::Deploy()
+	bool Deploy() override;
 
 	int GetFirstPickupDeployAnim() override { return 13; }
 	float GetFirstPickupDeployIdleDelay() override { return 2.55f; }
@@ -55,6 +62,7 @@ bool CCrowbar::GetItemInfo(ItemInfo* p)
 	p->iPosition = 0;
 	return true;
 }
+
 
 WeaponParameters CCrowbar::GetDefaultParameters() const
 {
@@ -112,4 +120,25 @@ WeaponParameters CCrowbar::GetDefaultParameters() const
 	params.holster.attackDelay = 0.5f;
 
 	return params;
+}
+
+bool CCrowbar::Deploy()
+{
+	// Для первого подбора оружия анимация задаётся через GetFirstPickupDeployAnim()
+	// (возвращает 13). Не трогаем этот путь.
+	if (!m_bPlayFirstPickupDeploy)
+	{
+		// Случайно выбираем одну из трёх анимаций: 1, 14, 15.
+		static const int randomDeployAnims[] = { CROWBAR_DRAW, CROWBAR_DRAW_ALT1, CROWBAR_DRAW_ALT2 };
+
+		// Параметры оружия хранятся в глобальном реестре, а не в члене класса.
+		// AccessWeaponParameters возвращает не-const указатель, через который
+		// можно изменить animIndex.
+		if (WeaponParameters* params = AccessWeaponParameters("weapon_crowbar"))
+		{
+			params->deploy.animIndex = randomDeployAnims[RANDOM_LONG(0, 2)];
+		}
+	}
+
+	return CConfigurableWeapon::Deploy();
 }

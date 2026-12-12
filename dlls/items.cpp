@@ -26,6 +26,7 @@
 #include "player.h"
 #include "game.h"
 #include "skill.h"
+#include "shake.h" //-customn
 #include "items.h"
 #include "gamerules.h"
 #include "animation.h"
@@ -647,7 +648,7 @@ public:
 			pPlayer->TakeArmor(this, pev->health > 0 ? pev->health : DefaultCapacity());
 
 			pPlayer->SetSuitUpdate("!HEV_BATTERY", FALSE, SUIT_NEXT_IN_30SEC); //-pcklog2
-
+			UTIL_ScreenFade(pPlayer, Vector(80, 150, 200), 0.4f, 0.2f, 130, FFADE_IN, false); //customn
 			pPlayer->EmitSoundScript(GetSoundScript(pickupSoundScript));
 
 			NotifyPickup(pPlayer, pev->classname);

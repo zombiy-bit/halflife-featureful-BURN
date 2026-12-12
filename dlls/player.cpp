@@ -88,6 +88,10 @@ TYPEDESCRIPTION	CBasePlayer::m_playerSaveData[] =
 	DEFINE_FIELD( CBasePlayer, m_afButtonPressed, FIELD_INTEGER ),
 	DEFINE_FIELD( CBasePlayer, m_afButtonReleased, FIELD_INTEGER ),
 
+	DEFINE_FIELD( CBasePlayer, m_flAirContainerTime, FIELD_FLOAT), // dog
+	DEFINE_FIELD( CBasePlayer, m_flNextAirContainerBreathTime, FIELD_TIME),
+	DEFINE_FIELD( CBasePlayer, m_flAirContainerBubbleTime, FIELD_TIME),
+
 	DEFINE_ARRAY( CBasePlayer, m_rgItems, FIELD_INTEGER, MAX_ITEMS ),
 	DEFINE_FIELD( CBasePlayer, m_afPhysicsFlags, FIELD_INTEGER ),
 
@@ -1596,91 +1600,219 @@ void CBasePlayer::SetAnimation( PLAYER_ANIM playerAnim )
 }
 
 /*
-===========
-WaterMove
-============
-*/
-#define AIRTIME	12		// lung full of air lasts this many seconds
+ ===========
+ WaterMove
+ ============
+ */
+#define AIRTIME     12      // lung full of air lasts this many seconds
+#define AIRTANKTIME 60      // maximum amount of extra air from item_aircontainer
+
+ // Change these paths to your own sounds.
+#define AIRCONTAINER_WETSUIT_SOUND     "ambience/custom/divegear.wav"
+#define AIRCONTAINER_UNDERWATER_SOUND  "ambience/custom/underwaterloop.wav"
 
 void CBasePlayer::WaterMove()
 {
 	int air;
 
-	if( pev->movetype == MOVETYPE_NOCLIP ) {
+	if (pev->movetype == MOVETYPE_NOCLIP)
+	{
 		pev->air_finished = gpGlobals->time + AIRTIME;
 		return;
 	}
 
-	if( pev->health < 0 )
+	// Make sure a persistent sound from this feature can never survive
+	// a dead player or an invalid player state.
+	if (pev->health < 0)
+	{
+		STOP_SOUND(ENT(pev), CHAN_VOICE, AIRCONTAINER_WETSUIT_SOUND);
+
+		if (m_bUnderwaterLoopPlaying)
+		{
+			STOP_SOUND(ENT(pev), CHAN_VOICE, AIRCONTAINER_UNDERWATER_SOUND);
+			m_bUnderwaterLoopPlaying = false;
+		}
+
+		m_flNextAirContainerBreathTime = 0.0f;
+		m_flAirContainerBubbleTime = 0.0f;
 		return;
+	}
 
 	// waterlevel 0 - not in water
 	// waterlevel 1 - feet in water
 	// waterlevel 2 - waist in water
 	// waterlevel 3 - head in water
 
-
-	float f = pev->air_finished - gpGlobals->time;
-
-	std::string str = std::to_string(f);
-	const char* c_str = str.c_str(); // Get the underlying char*
-
-	std::cout << "String: " << c_str << '\n';
-
-	ALERT(at_console, c_str, STRING(pev->classname));
-
-
-	if( pev->waterlevel != WL_Eyes )
+	/*
+	 * WATER SURFACE / NOT FULLY SUBMERGED
+	 *
+	 * This is the original BURN oxygen behavior.
+	 * The player gets a fresh 12 seconds of lung air whenever the
+	 * head is no longer underwater.
+	 */
+	if (pev->waterlevel != WL_Eyes)
 	{
+		STOP_SOUND(ENT(pev), CHAN_VOICE, AIRCONTAINER_WETSUIT_SOUND);
+
+		if (m_bUnderwaterLoopPlaying)
+		{
+			STOP_SOUND(ENT(pev), CHAN_VOICE, AIRCONTAINER_UNDERWATER_SOUND);
+			m_bUnderwaterLoopPlaying = false;
+		}
+
+		m_flNextAirContainerBreathTime = 0.0f;
+		m_flAirContainerBubbleTime = 0.0f;
+
 		// not underwater
-
-		// play 'up for air' sound
-
-		if( pev->air_finished < gpGlobals->time )
+		if (pev->air_finished < gpGlobals->time)
 			EmitSoundScript(Player::undrownSoundScript);
-		else if( pev->air_finished < gpGlobals->time + 9 )
+		else if (pev->air_finished < gpGlobals->time + 9)
 			EmitSoundScript(Player::emergeInhaleSoundScript);
-		
+
 		pev->air_finished = gpGlobals->time + AIRTIME;
 		pev->dmg = 2;
 
 		// if we took drowning damage, give it back slowly
-		if( m_idrowndmg > m_idrownrestored )
+		if (m_idrowndmg > m_idrownrestored)
 		{
-			// set drowning damage bit.  hack - dmg_drownrecover actually
-			// makes the time based damage code 'give back' health over time.
-			// make sure counter is cleared so we start count correctly.
-
-			// NOTE: this actually causes the count to continue restarting
-			// until all drowning damage is healed.
 			m_bitsDamageType |= DMG_DROWNRECOVER;
 			m_bitsDamageType &= ~DMG_DROWN;
 			m_rgbTimeBasedDamage[itbd_DrownRecover] = 0;
 		}
 	}
 	else
-	{	// fully under water
-		// stop restoring damage while underwater
+	{
+		/*
+		 * FULLY UNDERWATER
+		 *
+		 * The underwater loop is attached to the player entity, so the
+		 * owner hears it centered on their own position.  The state flag
+		 * is intentionally NOT saved; after Load Game it is rebuilt here.
+		 */
+		if (!m_bUnderwaterLoopPlaying)
+		{
+			EMIT_SOUND(ENT(pev), CHAN_VOICE,
+				AIRCONTAINER_UNDERWATER_SOUND, 1.0f, ATTN_NORM);
+			m_bUnderwaterLoopPlaying = true;
+		}
 
+		// Stop restoring damage while underwater.
 		m_bitsDamageType &= ~DMG_DROWNRECOVER;
 		m_rgbTimeBasedDamage[itbd_DrownRecover] = 0;
 
-		if( pev->air_finished < gpGlobals->time )		// drown!
+		/*
+		 * EXTRA AIR CONTAINER
+		 *
+		 * Every 5-6 seconds:
+		 *   1. play wetsuit.wav
+		 *   2. spend 5 seconds of extra-air resource
+		 *   3. refresh lung air to 12 seconds
+		 *   4. tint the screen
+		 *   5. schedule bubbles 1.5 seconds later
+		 *
+		 * When the resource reaches zero, this branch stops being used
+		 * and the normal Half-Life drowning code below takes over.
+		 */
+		if (m_flAirContainerTime > 0.0f)
 		{
-			if( pev->pain_finished < gpGlobals->time )
+			if (m_flNextAirContainerBreathTime <= 0.0f)
 			{
-				// take drowning damage
+				// Immediate visual indication when starting a dive with
+				// an available container.
+				UTIL_ScreenFade(
+					(CBaseEntity*)this,
+					Vector(150, 200, 255),
+					1.0f,
+					0.1f,
+					50,
+					FFADE_MODULATE,
+					false);
+
+				m_flNextAirContainerBreathTime =
+					gpGlobals->time + RANDOM_FLOAT(5.0f, 6.0f);
+			}
+			else if (gpGlobals->time >= m_flNextAirContainerBreathTime)
+			{
+				EMIT_SOUND(
+					ENT(pev),
+					CHAN_VOICE,
+					AIRCONTAINER_WETSUIT_SOUND,
+					1.0f,
+					ATTN_NORM);
+
+				m_flAirContainerTime -= 5.0f;
+
+				if (m_flAirContainerTime < 0.0f)
+					m_flAirContainerTime = 0.0f;
+
+				// Each artificial inhale gives the lungs a fresh 12 seconds.
+				pev->air_finished = gpGlobals->time + AIRTIME;
+
+				UTIL_ScreenFade(
+					(CBaseEntity*)this,
+					Vector(150, 200, 255),
+					1.0f,
+					0.1f,
+					50,
+					FFADE_MODULATE,
+					false);
+
+				// Simulate exhale after the inhale.
+				m_flAirContainerBubbleTime = gpGlobals->time + 1.5f;
+
+				// If the container is now empty, the next cycle uses
+				// the ordinary lung-air / drowning logic.
+				if (m_flAirContainerTime > 0.0f)
+				{
+					m_flNextAirContainerBreathTime =
+						gpGlobals->time + RANDOM_FLOAT(5.0f, 6.0f);
+				}
+				else
+				{
+					m_flNextAirContainerBreathTime = 0.0f;
+				}
+			}
+
+			// Delayed exhale bubbles.
+			if (m_flAirContainerBubbleTime > 0.0f &&
+				gpGlobals->time >= m_flAirContainerBubbleTime)
+			{
+				Vector vecHeadOrigin = pev->origin + pev->view_ofs;
+
+				UTIL_Bubbles(
+					vecHeadOrigin - Vector(24, 24, 0),
+					vecHeadOrigin + Vector(24, 24, 48),
+					100);
+
+				m_flAirContainerBubbleTime = 0.0f;
+			}
+		}
+
+		/*
+		 * NORMAL LUNG AIR / DROWNING
+		 *
+		 * This remains active even when the container is present.
+		 * The container simply keeps extending air_finished.  Once its
+		 * resource reaches zero, the existing HL1 drowning behavior
+		 * continues without a second oxygen system running in parallel.
+		 */
+		if (pev->air_finished < gpGlobals->time)
+		{
+			if (pev->pain_finished < gpGlobals->time)
+			{
 				pev->dmg += 1;
-				if( pev->dmg > 5 )
+
+				if (pev->dmg > 5)
 					pev->dmg = 5;
-				TakeDamage( VARS( eoNullEntity ), VARS( eoNullEntity ), DamageInfo(pev->dmg, DMG_DROWN) );
+
+				TakeDamage(
+					VARS(eoNullEntity),
+					VARS(eoNullEntity),
+					DamageInfo(pev->dmg, DMG_DROWN));
+
 				pev->pain_finished = gpGlobals->time + 1;
-
-				// track drowning damage, give it back when
-				// player finally takes a breath
-
 				m_idrowndmg += (int)pev->dmg;
-			} 
+			}
 		}
 		else
 		{
@@ -1688,54 +1820,56 @@ void CBasePlayer::WaterMove()
 		}
 	}
 
-	if( !pev->waterlevel )
+	// Keep the original special liquid damage.
+	if (pev->watertype == CONTENT_LAVA)
 	{
-		if( FBitSet( pev->flags, FL_INWATER ) )
-		{
-			ClearBits( pev->flags, FL_INWATER );
-		}
-		return;
+		if (pev->dmgtime < gpGlobals->time)
+			TakeDamage(
+				VARS(eoNullEntity),
+				VARS(eoNullEntity),
+				DamageInfo(10 * pev->waterlevel, DMG_BURN));
+	}
+	else if (pev->watertype == CONTENT_SLIME)
+	{
+		pev->dmgtime = gpGlobals->time + 1;
+		TakeDamage(
+			VARS(eoNullEntity),
+			VARS(eoNullEntity),
+			DamageInfo(4 * pev->waterlevel, DMG_ACID));
 	}
 
-	// make bubbles
-	// bug - bubbles for some reason appears when game on a pause, this causes entities overflow error
-	// feature needed - new type of oxygen refill, oxygen refill station (to prevent softlocks), same oxygen tanks as in https://github.com/arosla-dev/march1998 with wetsuit sound
-	if( pev->waterlevel == WL_Eyes )
+	if (!FBitSet(pev->flags, FL_INWATER))
 	{
-		air = (int)( pev->air_finished - gpGlobals->time );
-		if( !RANDOM_LONG( 0, 0x1f ) && RANDOM_LONG( 0, AIRTIME - 1 ) >= air )
-		{
-			//if (gpGlobals->time >= bubblescooldown)
-			//{
-				Vector vecHeadOrigin = pev->origin + pev->view_ofs;
-				short int bubblescount = std::round(RANDOM_FLOAT(3.0f, 5.0f));
+		SetBits(pev->flags, FL_INWATER);
+		pev->dmgtime = 0;
+	}
 
-				if(air <= 0)
-					bubblescount = std::abs(air)*3;
-				//bubblescooldown = gpGlobals->time + 1;
-				UTIL_Bubbles(vecHeadOrigin - Vector(16, 16, 4), vecHeadOrigin + Vector(16, 16, 4),bubblescount); //не только звук но и сами пузырьки
-			//}
+	/*
+	 * Standard BURN exhale bubbles are kept only for the ordinary
+	 * breathing system.  Extra-air bubbles are handled above with the
+	 * requested 1.5-second delay.
+	 */
+	if (pev->waterlevel == WL_Eyes && m_flAirContainerTime <= 0.0f)
+	{
+		air = (int)(pev->air_finished - gpGlobals->time);
+
+		if (!RANDOM_LONG(0, 0x1f) &&
+			RANDOM_LONG(0, AIRTIME - 1) >= air)
+		{
+			Vector vecHeadOrigin = pev->origin + pev->view_ofs;
+			const short bubblesCount =
+				(short)std::round(RANDOM_FLOAT(3.0f, 5.0f));
+
+			UTIL_Bubbles(
+				vecHeadOrigin - Vector(16, 16, 4),
+				vecHeadOrigin + Vector(16, 16, 4),
+				bubblesCount);
+
 			EmitSoundScript(Player::underwaterExhaleSoundScript);
 		}
 	}
-
-	if( pev->watertype == CONTENT_LAVA )		// do damage // useless hardcode?
-	{
-		if( pev->dmgtime < gpGlobals->time )
-			TakeDamage( VARS( eoNullEntity ), VARS( eoNullEntity ), DamageInfo(10 * pev->waterlevel, DMG_BURN) );
-	}
-	else if( pev->watertype == CONTENT_SLIME )		// do damage // useless hardcode?
-	{
-		pev->dmgtime = gpGlobals->time + 1;
-		TakeDamage( VARS( eoNullEntity ), VARS( eoNullEntity ), DamageInfo(4 * pev->waterlevel, DMG_ACID) );
-	}
-
-	if( !FBitSet( pev->flags, FL_INWATER ) )
-	{
-		SetBits( pev->flags, FL_INWATER );
-		pev->dmgtime = 0;
-	}
 }
+
 
 // true if the player is attached to a ladder
 bool CBasePlayer::IsOnLadder()
@@ -4219,6 +4353,12 @@ void CBasePlayer::Spawn()
 	pev->flags &= FL_PROXY;	// keep proxy flag sey by engine
 	pev->flags |= FL_CLIENT;
 	pev->air_finished = gpGlobals->time + 12;
+
+	m_flAirContainerTime = 0.0f;
+	m_flNextAirContainerBreathTime = 0.0f;
+	m_flAirContainerBubbleTime = 0.0f;
+	m_bUnderwaterLoopPlaying = false;
+
 	pev->dmg = 2;				// initial water damage
 	pev->effects = 0;
 	pev->deadflag = DEAD_NO;
@@ -4366,6 +4506,11 @@ int CBasePlayer::Restore( CRestore &restore )
 		return 0;
 
 	int status = restore.ReadFields( "PLAYER", this, m_playerSaveData, ARRAYSIZE( m_playerSaveData ) );
+
+	// Entity sound playback state is not part of savegames.
+	// Force WaterMove() to rebuild the underwater loop after load. //uganda
+	m_bUnderwaterLoopPlaying = false;
+	m_flAirContainerBubbleTime = 0.0f;
 
 	SAVERESTOREDATA *pSaveData = (SAVERESTOREDATA *)gpGlobals->pSaveData;
 	// landmark isn't present.

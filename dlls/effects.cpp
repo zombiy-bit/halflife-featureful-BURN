@@ -3094,7 +3094,7 @@ void CItemSoda::CanTouch( CBaseEntity *pOther )
 	// spoit sound here
 	pOther->EmitSoundScript(GetSoundScript(drinkSoundScript));
 	pOther->TakeHealth( this, pev->health ? pev->health : GetSkillValue("soda"), DMG_GENERIC );// a bit of health.
-
+	UTIL_ScreenFade(pOther, Vector(235, 235, 255), 0.2f, 0.1f, 120, FFADE_IN, false); //customn
 	if( !FNullEnt( pev->owner ) )
 	{
 		// tell the machine the can was taken
