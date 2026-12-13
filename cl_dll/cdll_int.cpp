@@ -1064,6 +1064,7 @@ static bool isSomeXash = false;
 extern "C" int DLLEXPORT HUD_GetRenderInterface( int version, void *renderfuncs, void *callback )
 {
 	isSomeXash = true;
+	g_SDHLTRenderAPI = NULL;
 	if (version != CL_RENDER_INTERFACE_VERSION || !renderfuncs || !callback)
 		return 0;
 
