@@ -2139,7 +2139,7 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 		// Render this second pass as plain opaque geometry. Depth-equal makes
 		// alpha holes and non-depth-writing translucent surfaces keep the
 		// result from the original pass; the white helper texture is a no-op.
-		pTexture[i].flags = originalTextureFlags[i] & STUDIO_NF_TWOSIDE;
+		pTexture[i].flags = originalTextureFlags[i] & 0x1000; // Xash3D STUDIO_NF_TWOSIDE
 	}
 
 	if (!hasLightmap)
