@@ -69,6 +69,9 @@ struct SDHLTModelLightmapV2Record
 static std::map<int, std::map<int, SDHLTModelLightmapV2Record> > g_SDHLTModelLightmapV2Records;
 static std::map<int, std::map<int, int> > g_SDHLTBakedTextureIndices;
 static std::map<int, std::vector<unsigned int> > g_SDHLTOwnedBakedTextures;
+static size_t g_SDHLTBakedTextureBytes = 0;
+static const size_t SDHLT_MAX_BSPX_PAYLOAD_BYTES = 256u * 1024u * 1024u;
+static const size_t SDHLT_MAX_BAKED_TEXTURE_BYTES = 512u * 1024u * 1024u;
 static std::map<int, std::set<int> > g_SDHLTModelLightmapRecords;
 static std::map<int, SDHLTModelLightmapAsset> g_SDHLTModelLightmapAssets;
 static std::string g_SDHLTLoadedMap;
@@ -107,6 +110,7 @@ static void SDHLT_ClearModelLightmapState()
 				g_SDHLTRenderAPI->GL_FreeTexture(it->second[n]);
 	}
 	g_SDHLTOwnedBakedTextures.clear();
+	g_SDHLTBakedTextureBytes = 0;
 	g_SDHLTBakedTextureIndices.clear();
 	g_SDHLTModelLightmapV2Records.clear();
 	g_SDHLTModelLightmapRecords.clear();
@@ -255,6 +259,7 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 		size_t v2Cursor = 12;
 		const size_t v2HeaderBytes = 16u * 4u;
 		gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v2 declares %u embedded texture records\n", recordCount);
+		unsigned long long acceptedV2PayloadBytes = 0;
 		if (recordCount <= 131072)
 		{
 			for (unsigned int record = 0; record < recordCount; ++record)
@@ -299,6 +304,12 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 					else break;
 					continue;
 				}
+				if (payloadBytes > (unsigned long long)SDHLT_MAX_BSPX_PAYLOAD_BYTES - acceptedV2PayloadBytes)
+				{
+					gEngfuncs.Con_Printf("SDHLT lightmaps: SDML v2 payload exceeds the 256 MiB safety budget; remaining records skipped\n");
+					break;
+				}
+				acceptedV2PayloadBytes += payloadBytes;
 				SDHLTModelLightmapV2Record item;
 				item.textureWidth=tw; item.textureHeight=th; item.sampleWidth=sw; item.sampleHeight=sh;
 				item.recordFlags=rflags; item.bakedEncoding=bakedEnc; item.lightEncoding=lightEnc;
@@ -527,6 +538,13 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
 		if(ti<0||ti>=sourceHeader->numtextures||sourceTextures[ti].width!=(int)data.textureWidth||
 			sourceTextures[ti].height!=(int)data.textureHeight) continue;
 		const size_t pixels=(size_t)data.textureWidth*data.textureHeight;
+		const size_t textureBytes = pixels * 4u;
+		if (textureBytes > SDHLT_MAX_BAKED_TEXTURE_BYTES - g_SDHLTBakedTextureBytes)
+		{
+			gEngfuncs.Con_Printf("SDHLT lightmaps: embedded textures exceed the 512 MiB GPU texture safety budget; instance %d texture %d skipped\n",
+				instanceId, ti);
+			continue;
+		}
 		std::vector<unsigned char> indices;
 		if(!SDHLT_UnpackBakedIndices(data,indices,pixels)) continue;
 		std::vector<unsigned char> rgba(pixels*4u,255);
@@ -551,6 +569,7 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
 		{
 			g_SDHLTBakedTextureIndices[instanceId][ti]=tex;
 			g_SDHLTOwnedBakedTextures[instanceId].push_back((unsigned int)tex);
+			g_SDHLTBakedTextureBytes += textureBytes;
 		}
 	}
 	if(g_SDHLTBakedTextureIndices[instanceId].empty()) return false;
