@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include "hud.h"
 #include "cl_util.h"
@@ -36,24 +37,36 @@
 #define GL_CLAMP_TO_EDGE 0x812F
 
 static GLuint g_iBlankTex = 0;
-static GLuint g_iSDHLTWhiteTex = 0;
 
-struct SDHLTModelLightmapTexture
+struct SDHLTModelLightmapAsset
 {
-	GLuint texture;
-	int width;
-	int height;
+	bool attempted;
+	model_t* model;
+	int textureCount;
+	int whiteTextureIndex;
+	std::vector<int> textureIndices;
+
+	SDHLTModelLightmapAsset()
+		: attempted(false), model(NULL), textureCount(0), whiteTextureIndex(0)
+	{
+	}
 };
 
-static std::map<std::pair<int, int>, SDHLTModelLightmapTexture> g_SDHLTModelLightmaps;
-// Recycle texture names between map changes. Deleting a texture behind the
-// engine's GL state cache can leave its cached binding stale.
-static std::vector<GLuint> g_SDHLTTexturePool;
+static std::map<int, std::set<int> > g_SDHLTModelLightmapRecords;
+static std::map<int, SDHLTModelLightmapAsset> g_SDHLTModelLightmapAssets;
 static std::string g_SDHLTLoadedMap;
+static std::string g_SDHLTMapName;
 static bool g_SDHLTMapLoadAttempted = false;
 
 static const unsigned int SDHLT_MODEL_LIGHTMAP_TAG = 0x53440000u;
 static const unsigned int SDHLT_MODEL_LIGHTMAP_TAG_MASK = 0xFFFF0000u;
+
+static bool SDHLT_IsTaggedEntity(const cl_entity_t* entity)
+{
+	return entity &&
+		(((unsigned int)entity->curstate.iuser1 & SDHLT_MODEL_LIGHTMAP_TAG_MASK) ==
+			SDHLT_MODEL_LIGHTMAP_TAG);
+}
 
 static unsigned int SDHLT_ReadLE32(const unsigned char* p)
 {
@@ -63,92 +76,69 @@ static unsigned int SDHLT_ReadLE32(const unsigned char* p)
 		((unsigned int)p[3] << 24);
 }
 
-static GLuint SDHLT_CreateRGBTexture(int width, int height, const unsigned char* pixels)
+static void SDHLT_ClearModelLightmapState()
 {
-	if (!GL_glGenTextures || !GL_glBindTexture || !GL_glTexImage2D ||
-		!GL_glTexParameteri || !GL_glPixelStorei || !pixels || width <= 0 || height <= 0)
-		return 0;
-
-	GLuint texture = 0;
-	GLint oldAlignment = 4;
-	GLint oldBinding = 0;
-	glGetIntegerv(GL_UNPACK_ALIGNMENT, &oldAlignment);
-	glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldBinding);
-
-	if (!g_SDHLTTexturePool.empty())
-	{
-		texture = g_SDHLTTexturePool.back();
-		g_SDHLTTexturePool.pop_back();
-	}
-	else
-	{
-		GL_glGenTextures(1, &texture);
-	}
-	if (!texture)
-		return 0;
-
-	GL_glBindTexture(GL_TEXTURE_2D, texture);
-	GL_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	GL_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, pixels);
-	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	GL_glPixelStorei(GL_UNPACK_ALIGNMENT, oldAlignment);
-
-	// Restore the actual binding so the Xash3D renderer's internal GL binding
-	// cache remains synchronized with the driver state.
-	GL_glBindTexture(GL_TEXTURE_2D, (GLuint)oldBinding);
-	return texture;
+	g_SDHLTModelLightmapRecords.clear();
+	g_SDHLTModelLightmapAssets.clear();
 }
 
-static void SDHLT_EnsureWhiteTexture()
+static bool SDHLT_GetCurrentMapPaths(std::string& bspPath, std::string& mapName)
 {
-	if (g_iSDHLTWhiteTex)
-		return;
-
-	static const unsigned char white[3] = { 255, 255, 255 };
-	g_iSDHLTWhiteTex = SDHLT_CreateRGBTexture(1, 1, white);
-}
-
-static void SDHLT_ClearModelLightmaps()
-{
-	for (std::map<std::pair<int, int>, SDHLTModelLightmapTexture>::iterator it =
-		g_SDHLTModelLightmaps.begin(); it != g_SDHLTModelLightmaps.end(); ++it)
-	{
-		if (it->second.texture)
-			g_SDHLTTexturePool.push_back(it->second.texture);
-	}
-	g_SDHLTModelLightmaps.clear();
-}
-
-static void SDHLT_LoadModelLightmaps()
-{
-	if (!gEngfuncs.pfnGetLevelName || !gEngfuncs.COM_LoadFile || !gEngfuncs.COM_FreeFile)
-		return;
+	if (!gEngfuncs.pfnGetLevelName)
+		return false;
 
 	const char* levelName = gEngfuncs.pfnGetLevelName();
 	if (!levelName || !levelName[0])
-		return;
+		return false;
 
-	std::string bspPath(levelName);
+	bspPath.assign(levelName);
 	for (size_t i = 0; i < bspPath.size(); ++i)
 	{
 		if (bspPath[i] == '\\')
 			bspPath[i] = '/';
 	}
+
 	if (bspPath.find("maps/") == std::string::npos)
 		bspPath = std::string("maps/") + bspPath;
 	if (bspPath.size() < 4 || bspPath.substr(bspPath.size() - 4) != ".bsp")
 		bspPath += ".bsp";
 
+	const size_t slash = bspPath.find_last_of('/');
+	mapName = (slash == std::string::npos) ? bspPath : bspPath.substr(slash + 1);
+	if (mapName.size() >= 4 && mapName.substr(mapName.size() - 4) == ".bsp")
+		mapName.resize(mapName.size() - 4);
+
+	for (size_t i = 0; i < mapName.size(); ++i)
+	{
+		unsigned char c = (unsigned char)mapName[i];
+		if (c < 32 || mapName[i] == '/' || mapName[i] == '\\' ||
+			mapName[i] == ':' || mapName[i] == '*' || mapName[i] == '?' ||
+			mapName[i] == '"' || mapName[i] == '<' || mapName[i] == '>' ||
+			mapName[i] == '|' || mapName[i] == ' ')
+			mapName[i] = '_';
+	}
+
+	return !mapName.empty();
+}
+
+static void SDHLT_LoadModelLightmapRecords()
+{
+	if (!gEngfuncs.COM_LoadFile || !gEngfuncs.COM_FreeFile)
+		return;
+
+	std::string bspPath;
+	std::string mapName;
+	if (!SDHLT_GetCurrentMapPaths(bspPath, mapName))
+		return;
+
 	if (g_SDHLTMapLoadAttempted && g_SDHLTLoadedMap == bspPath)
 		return;
 
 	if (g_SDHLTMapLoadAttempted && g_SDHLTLoadedMap != bspPath)
-		SDHLT_ClearModelLightmaps();
+		SDHLT_ClearModelLightmapState();
 
 	g_SDHLTLoadedMap = bspPath;
+	g_SDHLTMapName = mapName;
 	g_SDHLTMapLoadAttempted = true;
 
 	int fileLength = 0;
@@ -202,58 +192,108 @@ static void SDHLT_LoadModelLightmaps()
 		size_t cursor = 12;
 		const size_t headerBytes = 9u * 4u;
 
-		for (unsigned int record = 0; record < recordCount; ++record)
+		if (recordCount <= 65536)
 		{
-			if (cursor > (size_t)lumpLength || headerBytes > (size_t)lumpLength - cursor)
-				break;
-
-			const unsigned char* recordHeader = lumpData + cursor;
-			const unsigned int instanceId = SDHLT_ReadLE32(recordHeader + 0);
-			const unsigned int modelId = SDHLT_ReadLE32(recordHeader + 4);
-			const unsigned int textureIndex = SDHLT_ReadLE32(recordHeader + 8);
-			const unsigned int width = SDHLT_ReadLE32(recordHeader + 12);
-			const unsigned int height = SDHLT_ReadLE32(recordHeader + 16);
-			const unsigned int uvChannel = SDHLT_ReadLE32(recordHeader + 20);
-			const unsigned int styleCount = SDHLT_ReadLE32(recordHeader + 24);
-			const unsigned int styleId = SDHLT_ReadLE32(recordHeader + 28);
-			const unsigned int rgbBytes = SDHLT_ReadLE32(recordHeader + 32);
-			cursor += headerBytes;
-
-			const unsigned long long expectedBytes = (unsigned long long)width * (unsigned long long)height * 3ull;
-			if (rgbBytes > (size_t)lumpLength - cursor)
-				break;
-
-			// SDML v1 currently carries one static style-0 layer and the
-			// original MDL ST coordinates (UV channel 1 in the BSPX record).
-			if (instanceId > 0 && instanceId <= 65535 &&
-				modelId == instanceId && textureIndex <= 4096 &&
-				width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
-				uvChannel == 1 && styleCount == 1 && styleId == 0 &&
-				expectedBytes == rgbBytes && expectedBytes <= 64ull * 1024ull * 1024ull)
+			for (unsigned int record = 0; record < recordCount; ++record)
 			{
-				GLuint texture = SDHLT_CreateRGBTexture((int)width, (int)height, lumpData + cursor);
-				if (texture)
-				{
-					const std::pair<int, int> key((int)instanceId, (int)textureIndex);
-					std::map<std::pair<int, int>, SDHLTModelLightmapTexture>::iterator previous =
-						g_SDHLTModelLightmaps.find(key);
-					if (previous != g_SDHLTModelLightmaps.end() && previous->second.texture)
-						g_SDHLTTexturePool.push_back(previous->second.texture);
+				if (cursor > (size_t)lumpLength || headerBytes > (size_t)lumpLength - cursor)
+					break;
 
-					SDHLTModelLightmapTexture item;
-					item.texture = texture;
-					item.width = (int)width;
-					item.height = (int)height;
-					g_SDHLTModelLightmaps[key] = item;
+				const unsigned char* recordHeader = lumpData + cursor;
+				const unsigned int instanceId = SDHLT_ReadLE32(recordHeader + 0);
+				const unsigned int modelId = SDHLT_ReadLE32(recordHeader + 4);
+				const unsigned int textureIndex = SDHLT_ReadLE32(recordHeader + 8);
+				const unsigned int width = SDHLT_ReadLE32(recordHeader + 12);
+				const unsigned int height = SDHLT_ReadLE32(recordHeader + 16);
+				const unsigned int uvChannel = SDHLT_ReadLE32(recordHeader + 20);
+				const unsigned int styleCount = SDHLT_ReadLE32(recordHeader + 24);
+				const unsigned int styleId = SDHLT_ReadLE32(recordHeader + 28);
+				const unsigned int rgbBytes = SDHLT_ReadLE32(recordHeader + 32);
+				cursor += headerBytes;
+
+				const unsigned long long expectedBytes =
+					(unsigned long long)width * (unsigned long long)height * 3ull;
+				if (rgbBytes > (size_t)lumpLength - cursor)
+					break;
+
+				if (instanceId > 0 && instanceId <= 65535 &&
+					modelId == instanceId && textureIndex <= 4096 &&
+					width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
+					uvChannel == 1 && styleCount == 1 && styleId == 0 &&
+					expectedBytes == rgbBytes && expectedBytes <= 64ull * 1024ull * 1024ull)
+				{
+					g_SDHLTModelLightmapRecords[(int)instanceId].insert((int)textureIndex);
 				}
+
+				cursor += rgbBytes;
 			}
-			cursor += rgbBytes;
 		}
 	}
 
 	gEngfuncs.COM_FreeFile(fileData);
-	SDHLT_EnsureWhiteTexture();
 }
+
+static SDHLTModelLightmapAsset* SDHLT_GetModelLightmapAsset(int instanceId)
+{
+	std::map<int, SDHLTModelLightmapAsset>::iterator cached =
+		g_SDHLTModelLightmapAssets.find(instanceId);
+	if (cached != g_SDHLTModelLightmapAssets.end())
+		return cached->second.model ? &cached->second : NULL;
+
+	SDHLTModelLightmapAsset asset;
+	asset.attempted = true;
+
+	if (!IEngineStudio.Mod_ForName || !IEngineStudio.Mod_Extradata || g_SDHLTMapName.empty())
+	{
+		g_SDHLTModelLightmapAssets[instanceId] = asset;
+		return NULL;
+	}
+
+	char helperPath[256];
+	snprintf(helperPath, sizeof(helperPath),
+		"models/lightmaps/%s/sdhlt_lightmap_%04d.mdl", g_SDHLTMapName.c_str(), instanceId);
+
+	asset.model = IEngineStudio.Mod_ForName(helperPath, 0);
+	if (!asset.model)
+	{
+		g_SDHLTModelLightmapAssets[instanceId] = asset;
+		return NULL;
+	}
+
+	studiohdr_t* helperHeader = (studiohdr_t*)IEngineStudio.Mod_Extradata(asset.model);
+	if (!helperHeader || helperHeader->textureindex <= 0 ||
+		helperHeader->numtextures < 2 || helperHeader->numtextures > MAXSTUDIOSKINS + 1)
+	{
+		asset.model = NULL;
+		g_SDHLTModelLightmapAssets[instanceId] = asset;
+		return NULL;
+	}
+
+	const size_t tableEnd = (size_t)helperHeader->textureindex +
+		(size_t)helperHeader->numtextures * sizeof(mstudiotexture_t);
+	if (tableEnd > (size_t)helperHeader->length)
+	{
+		asset.model = NULL;
+		g_SDHLTModelLightmapAssets[instanceId] = asset;
+		return NULL;
+	}
+
+	mstudiotexture_t* helperTextures = (mstudiotexture_t*)
+		((byte*)helperHeader + helperHeader->textureindex);
+
+	asset.textureCount = helperHeader->numtextures - 1;
+	asset.textureIndices.resize(asset.textureCount, 0);
+	for (int i = 0; i < asset.textureCount; ++i)
+		asset.textureIndices[i] = helperTextures[i].index;
+	asset.whiteTextureIndex = helperTextures[asset.textureCount].index;
+
+	if (asset.whiteTextureIndex <= 0)
+		asset.model = NULL;
+
+	g_SDHLTModelLightmapAssets[instanceId] = asset;
+	return asset.model ? &g_SDHLTModelLightmapAssets[instanceId] : NULL;
+}
+
 #endif
 
 extern cvar_t* cl_righthand;
