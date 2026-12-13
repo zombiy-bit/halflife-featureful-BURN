@@ -46,6 +46,9 @@ struct SDHLTModelLightmapTexture
 };
 
 static std::map<std::pair<int, int>, SDHLTModelLightmapTexture> g_SDHLTModelLightmaps;
+// Recycle texture names between map changes. Deleting a texture behind the
+// engine's GL state cache can leave its cached binding stale.
+static std::vector<GLuint> g_SDHLTTexturePool;
 static std::string g_SDHLTLoadedMap;
 static bool g_SDHLTMapLoadAttempted = false;
 
@@ -68,9 +71,19 @@ static GLuint SDHLT_CreateRGBTexture(int width, int height, const unsigned char*
 
 	GLuint texture = 0;
 	GLint oldAlignment = 4;
+	GLint oldBinding = 0;
 	glGetIntegerv(GL_UNPACK_ALIGNMENT, &oldAlignment);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldBinding);
 
-	GL_glGenTextures(1, &texture);
+	if (!g_SDHLTTexturePool.empty())
+	{
+		texture = g_SDHLTTexturePool.back();
+		g_SDHLTTexturePool.pop_back();
+	}
+	else
+	{
+		GL_glGenTextures(1, &texture);
+	}
 	if (!texture)
 		return 0;
 
@@ -82,7 +95,10 @@ static GLuint SDHLT_CreateRGBTexture(int width, int height, const unsigned char*
 	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	GL_glPixelStorei(GL_UNPACK_ALIGNMENT, oldAlignment);
-	GL_glBindTexture(GL_TEXTURE_2D, 0);
+
+	// Restore the actual binding so the Xash3D renderer's internal GL binding
+	// cache remains synchronized with the driver state.
+	GL_glBindTexture(GL_TEXTURE_2D, (GLuint)oldBinding);
 	return texture;
 }
 
@@ -101,15 +117,9 @@ static void SDHLT_ClearModelLightmaps()
 		g_SDHLTModelLightmaps.begin(); it != g_SDHLTModelLightmaps.end(); ++it)
 	{
 		if (it->second.texture)
-			glDeleteTextures(1, &it->second.texture);
+			g_SDHLTTexturePool.push_back(it->second.texture);
 	}
 	g_SDHLTModelLightmaps.clear();
-
-	if (g_iSDHLTWhiteTex)
-	{
-		glDeleteTextures(1, &g_iSDHLTWhiteTex);
-		g_iSDHLTWhiteTex = 0;
-	}
 }
 
 static void SDHLT_LoadModelLightmaps()
@@ -228,7 +238,7 @@ static void SDHLT_LoadModelLightmaps()
 					std::map<std::pair<int, int>, SDHLTModelLightmapTexture>::iterator previous =
 						g_SDHLTModelLightmaps.find(key);
 					if (previous != g_SDHLTModelLightmaps.end() && previous->second.texture)
-						glDeleteTextures(1, &previous->second.texture);
+						g_SDHLTTexturePool.push_back(previous->second.texture);
 
 					SDHLTModelLightmapTexture item;
 					item.texture = texture;
@@ -2067,8 +2077,12 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 
 		// Keep view-dependent, transparent and explicitly fullbright materials
 		// unchanged in this first runtime pass.
-		if (pTexture[i].flags & (STUDIO_NF_CHROME | STUDIO_NF_ALPHA |
-			STUDIO_NF_TRANSPARENT | STUDIO_NF_ADDITIVE | STUDIO_NF_FULLBRIGHT))
+		// In Xash3D FWGS STUDIO_NF_TRANSPARENT is the masked/alpha-test
+		// material flag. STUDIO_NF_ALPHA in the legacy SDK header overlaps
+		// Xash3D's smooth-shading bit, so it must not be used here.
+		if (pTexture[i].flags & (STUDIO_NF_CHROME | STUDIO_NF_TRANSPARENT |
+			STUDIO_NF_ADDITIVE | STUDIO_NF_FULLBRIGHT | STUDIO_NF_NORMALMAP |
+			STUDIO_NF_GLOSSMAP | STUDIO_NF_GLOSSPOWER | 0x0400 | 0x2000))
 			continue;
 
 		std::map<std::pair<int, int>, SDHLTModelLightmapTexture>::const_iterator found =
