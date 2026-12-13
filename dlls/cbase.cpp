@@ -293,7 +293,7 @@ void DispatchKeyValue( edict_t *pentKeyvalue, KeyValueData *pkvd )
 		}
 
 		pkvd->fHandled = true;
-		ALERT(at_console, "SDHLT lightmaps: DispatchKeyValue class '%s', id %d, iuser1 0x%08x\\n",
+		ALERT(at_console, "SDHLT lightmaps: DispatchKeyValue class '%s', id %d, iuser1 0x%08x\n",
 			pkvd->szClassName ? pkvd->szClassName : "<unknown>",
 			lightmapId, (unsigned int)VARS(pentKeyvalue)->iuser1);
 		return;
