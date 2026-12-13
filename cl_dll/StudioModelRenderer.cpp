@@ -529,7 +529,9 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
 		}
 		char name[256];
 		snprintf(name,sizeof(name),"*sdhltlm_%s_%04d_%02d",g_SDHLTMapName.c_str(),instanceId,ti);
-		texFlags_t flags=TF_CLAMP;
+		// Match the normal studio texture's repeat addressing. Only mark alpha
+		// when the source MDL material carries a transparent-index mask.
+		texFlags_t flags=TF_COLORMAP;
 		if(!data.alphaMask.empty()) flags=(texFlags_t)(flags|TF_HAS_ALPHA);
 		const int tex=g_SDHLTRenderAPI->GL_CreateTexture(name,(int)data.textureWidth,(int)data.textureHeight,&rgba[0],flags);
 		if(tex>0)
