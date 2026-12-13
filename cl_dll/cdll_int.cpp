@@ -1042,6 +1042,9 @@ bool HUD_MessageBox( const char *msg )
 
 void DLLEXPORT HUD_Shutdown()
 {
+	// Release BSPX-created engine texture objects while the render API is still valid.
+	SDHLT_ReloadLightmaps_f();
+	g_SDHLTRenderAPI = NULL;
 	ShutdownInput();
 #if OPENGL_AVAILABLE
 	UnloadOpenGL();
