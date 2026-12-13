@@ -70,6 +70,10 @@ void CEnvModelShadow::KeyValue(KeyValueData* pkvd)
 
 void CEnvModelShadow::Spawn()
 {
+    int preservedLightmapTag = pev->iuser1;
+    if (m_iSDHLTLightmapId > 0)
+        preservedLightmapTag = (int)(0x53440000u | (unsigned int)m_iSDHLTLightmapId);
+
     if (FStringNull(pev->model))
     {
         ALERT(at_console, "env_model_shadow: missing model\n");
@@ -81,11 +85,11 @@ void CEnvModelShadow::Spawn()
 
     SET_MODEL(ENT(pev), STRING(pev->model));
 
-    // SET_MODEL and animation setup must not be allowed to leave the
-    // compiler-generated per-instance identifier unset.
-    if (m_iSDHLTLightmapId > 0)
-        pev->iuser1 = (int)(0x53440000u | (unsigned int)m_iSDHLTLightmapId);
-    ALERT(at_console, "SDHLT lightmaps: env_model_shadow spawned '%s', id %d, iuser1 0x%08x\\n",
+    // Preserve the compiler-generated value across model setup even when
+    // KeyValue ran before the C++ entity instance was created.
+    if (((unsigned int)preservedLightmapTag & 0xFFFF0000u) == 0x53440000u)
+        pev->iuser1 = preservedLightmapTag;
+    ALERT(at_console, "SDHLT lightmaps: env_model_shadow spawned '%s', key id %d, iuser1 0x%08x\\n",
         STRING(pev->model), m_iSDHLTLightmapId, (unsigned int)pev->iuser1);
 
     pev->movetype = MOVETYPE_NONE;
