@@ -1590,6 +1590,9 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
 	state->rendermode	= ent->v.rendermode;
 	state->renderamt	= (int)ent->v.renderamt;
 	state->renderfx		= ent->v.renderfx;
+	// SDHLT studio lightmap instance ID is stored in iuser1. Copy it into
+	// entity_state_t so the client can identify the matching BSPX records.
+	state->iuser1		= ent->v.iuser1;
 	state->rendercolor.r	= (byte)ent->v.rendercolor.x;
 	state->rendercolor.g	= (byte)ent->v.rendercolor.y;
 	state->rendercolor.b	= (byte)ent->v.rendercolor.z;
