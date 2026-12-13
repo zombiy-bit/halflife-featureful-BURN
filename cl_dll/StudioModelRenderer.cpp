@@ -499,8 +499,16 @@ static bool SDHLT_UnpackBakedIndices(const SDHLTModelLightmapV2Record& data,
 static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
 {
 	if (!g_SDHLTRenderAPI || !g_SDHLTRenderAPI->GL_CreateTexture ||
-		!g_SDHLTRenderAPI->GL_FreeTexture || !sourceHeader ||
-		sourceHeader->textureindex <= 0 || sourceHeader->numtextures <= 0 ||
+		!g_SDHLTRenderAPI->GL_FreeTexture)
+	{
+		if (!g_SDHLTLoggedMissingGL)
+		{
+			g_SDHLTLoggedMissingGL = true;
+			gEngfuncs.Con_Printf("SDHLT lightmaps: Xash3D render API v37 texture functions are unavailable\n");
+		}
+		return false;
+	}
+	if (!sourceHeader || sourceHeader->textureindex <= 0 || sourceHeader->numtextures <= 0 ||
 		sourceHeader->numtextures > MAXSTUDIOSKINS)
 		return false;
 	std::map<int, std::map<int, SDHLTModelLightmapV2Record> >::const_iterator records =
@@ -567,7 +575,7 @@ void SDHLT_ReloadLightmaps_f(void)
 #if !OPENGL_AVAILABLE
 void SDHLT_ReloadLightmaps_f(void)
 {
-	gEngfuncs.Con_Printf("SDHLT lightmaps: this build has no OpenGL renderer\\n");
+	gEngfuncs.Con_Printf("SDHLT lightmaps: this build has no OpenGL renderer\n");
 }
 #endif
 
