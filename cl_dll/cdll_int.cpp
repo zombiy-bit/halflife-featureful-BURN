@@ -85,6 +85,17 @@ GLAPI_glBindTexture GL_glBindTexture = nullptr;
 GLAPI_glTexImage2D GL_glTexImage2D = nullptr;
 GLAPI_glTexParameteri GL_glTexParameteri = nullptr;
 
+GLAPI_glBlendFunc GL_glBlendFunc = nullptr;
+GLAPI_glDepthFunc GL_glDepthFunc = nullptr;
+GLAPI_glDepthMask GL_glDepthMask = nullptr;
+GLAPI_glDisable GL_glDisable = nullptr;
+GLAPI_glEnable GL_glEnable = nullptr;
+GLAPI_glGetBooleanv GL_glGetBooleanv = nullptr;
+GLAPI_glGetIntegerv GL_glGetIntegerv = nullptr;
+GLAPI_glGetTexEnviv GL_glGetTexEnviv = nullptr;
+GLAPI_glIsEnabled GL_glIsEnabled = nullptr;
+GLAPI_glTexEnvi GL_glTexEnvi = nullptr;
+
 #ifdef _WIN32
 HMODULE libOpenGL = NULL;
 
@@ -99,6 +110,16 @@ void UnloadOpenGL()
 	libOpenGL = NULL;
 
 	GL_glFogi = NULL;
+	GL_glBlendFunc = NULL;
+	GL_glDepthFunc = NULL;
+	GL_glDepthMask = NULL;
+	GL_glDisable = NULL;
+	GL_glEnable = NULL;
+	GL_glGetBooleanv = NULL;
+	GL_glGetIntegerv = NULL;
+	GL_glGetTexEnviv = NULL;
+	GL_glIsEnabled = NULL;
+	GL_glTexEnvi = NULL;
 }
 
 FARPROC LoadLibFunc(HMODULE lib, const char *name)
@@ -662,6 +683,17 @@ int DLLEXPORT HUD_VidInit()
 				GL_glBindTexture = (GLAPI_glBindTexture)LoadLibFunc(libOpenGL, "glBindTexture");
 				GL_glTexImage2D = (GLAPI_glTexImage2D)LoadLibFunc(libOpenGL, "glTexImage2D");
 				GL_glTexParameteri = (GLAPI_glTexParameteri)LoadLibFunc(libOpenGL, "glTexParameteri");
+
+				GL_glBlendFunc = (GLAPI_glBlendFunc)LoadLibFunc(libOpenGL, "glBlendFunc");
+				GL_glDepthFunc = (GLAPI_glDepthFunc)LoadLibFunc(libOpenGL, "glDepthFunc");
+				GL_glDepthMask = (GLAPI_glDepthMask)LoadLibFunc(libOpenGL, "glDepthMask");
+				GL_glDisable = (GLAPI_glDisable)LoadLibFunc(libOpenGL, "glDisable");
+				GL_glEnable = (GLAPI_glEnable)LoadLibFunc(libOpenGL, "glEnable");
+				GL_glGetBooleanv = (GLAPI_glGetBooleanv)LoadLibFunc(libOpenGL, "glGetBooleanv");
+				GL_glGetIntegerv = (GLAPI_glGetIntegerv)LoadLibFunc(libOpenGL, "glGetIntegerv");
+				GL_glGetTexEnviv = (GLAPI_glGetTexEnviv)LoadLibFunc(libOpenGL, "glGetTexEnviv");
+				GL_glIsEnabled = (GLAPI_glIsEnabled)LoadLibFunc(libOpenGL, "glIsEnabled");
+				GL_glTexEnvi = (GLAPI_glTexEnvi)LoadLibFunc(libOpenGL, "glTexEnvi");
 			}
 
 			if (GL_glFogi)
