@@ -775,9 +775,9 @@ void CBaseEntity::KeyValue(KeyValueData* pkvd)
 		m_displayName = ALLOC_STRING( pkvd->szValue );
 		pkvd->fHandled = true;
 	} else if (FStrEq(pkvd->szKeyName, "sdhlt_mdl_lightmap")) {
-		// SDHLT writes a stable per-instance lighting record id into BSP entities.
-		// iuser1 is transmitted in entity_state_t and is consumed by the client renderer.
-		pev->iuser1 = atoi(pkvd->szValue);
+		// Reserve a signature in the high word so ordinary mod uses of iuser1
+		// cannot accidentally select a studio lightmap record.
+		pev->iuser1 = (int)(0x53440000u | ((unsigned int)atoi(pkvd->szValue) & 0xFFFFu));
 		pkvd->fHandled = true;
 	} else {
 		pkvd->fHandled = false;
