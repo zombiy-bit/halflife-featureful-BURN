@@ -2092,6 +2092,14 @@ StudioRenderFinal_Hardware
 void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int rendermode)
 {
 #if OPENGL_AVAILABLE
+	// OpenGL entry points are resolved dynamically by the client SDK. Never
+	// call the system GL import library directly from this renderer.
+	if (!GL_glBlendFunc || !GL_glDepthFunc || !GL_glDepthMask ||
+		!GL_glDisable || !GL_glEnable || !GL_glGetBooleanv ||
+		!GL_glGetIntegerv || !GL_glGetTexEnviv || !GL_glIsEnabled ||
+		!GL_glTexEnvi)
+		return;
+
 	if (!m_pCurrentEntity || !m_pStudioHeader || !m_pRenderModel ||
 		!m_pRenderModel->cache.data || rendermode != kRenderNormal ||
 		IEngineStudio.GetForceFaceFlags() != 0 ||
@@ -2157,18 +2165,18 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 		return;
 	}
 
-	GLboolean blendWasEnabled = glIsEnabled(GL_BLEND);
+	GLboolean blendWasEnabled = GL_glIsEnabled(GL_BLEND);
 	GLboolean oldDepthMask = GL_TRUE;
 	GLint oldBlendSrc = GL_ONE;
 	GLint oldBlendDst = GL_ZERO;
 	GLint oldDepthFunc = GL_LEQUAL;
 	GLint oldTextureEnv = GL_MODULATE;
 
-	glGetBooleanv(GL_DEPTH_WRITEMASK, &oldDepthMask);
-	glGetIntegerv(GL_BLEND_SRC, &oldBlendSrc);
-	glGetIntegerv(GL_BLEND_DST, &oldBlendDst);
-	glGetIntegerv(GL_DEPTH_FUNC, &oldDepthFunc);
-	glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &oldTextureEnv);
+	GL_glGetBooleanv(GL_DEPTH_WRITEMASK, &oldDepthMask);
+	GL_glGetIntegerv(GL_BLEND_SRC, &oldBlendSrc);
+	GL_glGetIntegerv(GL_BLEND_DST, &oldBlendDst);
+	GL_glGetIntegerv(GL_DEPTH_FUNC, &oldDepthFunc);
+	GL_glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &oldTextureEnv);
 
 	IEngineStudio.StudioSetupModel(bodyPart, (void**)&m_pBodyPart, (void**)&m_pSubModel);
 	IEngineStudio.GL_SetRenderMode(rendermode);
@@ -2176,19 +2184,19 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 	// The first pass is unlit albedo. This second pass multiplies it by the
 	// independently loaded RGB lightmap. GL_REPLACE ignores studio vertex
 	// colour, and GL_DST_COLOR/GL_ZERO computes framebuffer * lightmap.
-	glEnable(GL_BLEND);
-	glBlendFunc(GL_DST_COLOR, GL_ZERO);
-	glDepthMask(GL_FALSE);
-	glDepthFunc(GL_EQUAL);
-	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	GL_glEnable(GL_BLEND);
+	GL_glBlendFunc(GL_DST_COLOR, GL_ZERO);
+	GL_glDepthMask(GL_FALSE);
+	GL_glDepthFunc(GL_EQUAL);
+	GL_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
 	IEngineStudio.StudioDrawPoints();
 
-	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, oldTextureEnv);
-	glDepthFunc(oldDepthFunc);
-	glDepthMask(oldDepthMask);
-	glBlendFunc(oldBlendSrc, oldBlendDst);
+	GL_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, oldTextureEnv);
+	GL_glDepthFunc(oldDepthFunc);
+	GL_glDepthMask(oldDepthMask);
+	GL_glBlendFunc(oldBlendSrc, oldBlendDst);
 	if (!blendWasEnabled)
-		glDisable(GL_BLEND);
+		GL_glDisable(GL_BLEND);
 
 	for (int i = 0; i < pHdr->numtextures; ++i)
 	{
