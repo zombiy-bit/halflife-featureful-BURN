@@ -287,7 +287,8 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 					sw > 0 && sh > 0 && sw <= 8192 && sh <= 8192 && uv == 1 && styles == 1 &&
 					style == 0 && (rflags & ~1u) == 0 && bakedEnc <= 1 && lightEnc <= 1 &&
 					fullPixels <= 64ull * 1024ull * 1024ull && samplePixels <= 64ull * 1024ull * 1024ull &&
-					alphaBytes == expectedAlpha && (bakedEnc != 0 || bakedBytes == fullPixels) &&
+					alphaBytes == expectedAlpha && bakedBytes <= fullPixels && lightBytes <= samplePixels &&
+					(bakedEnc != 0 || bakedBytes == fullPixels) &&
 					(lightEnc != 0 || lightBytes == samplePixels) &&
 					payloadBytes <= (unsigned long long)((size_t)lumpLength - v2Cursor);
 				if (!valid)
@@ -538,7 +539,9 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
 			if(!data.alphaMask.empty()&&(data.alphaMask[p>>3]&(1u<<(p&7u)))==0) rgba[p*4+3]=0;
 		}
 		char name[256];
-		snprintf(name,sizeof(name),"*sdhltlm_%s_%04d_%02d",g_SDHLTMapName.c_str(),instanceId,ti);
+		// Texture names must fit Xash3D's fixed texture-name table. We free
+		// these objects on map change/reload, so instance+texture IDs suffice.
+		snprintf(name,sizeof(name),"*sdhl2_%04d_%02d",instanceId,ti);
 		// Match the normal studio texture's repeat addressing. Only mark alpha
 		// when the source MDL material carries a transparent-index mask.
 		texFlags_t flags=TF_COLORMAP;
@@ -2390,6 +2393,8 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 		std::map<int,int>::const_iterator it=g_SDHLTBakedTextureIndices[id].find(i);
 		if(it!=g_SDHLTBakedTextureIndices[id].end()){tex[i].index=it->second;changed=true;}
 	}
+	if (changed && g_SDHLTLoggedOverlays.insert(id).second)
+		gEngfuncs.Con_Printf("SDHLT lightmaps: using embedded BSPX baked textures for instance %d (single geometry pass)\n", id);
 	return changed;
 #else
 	return false;
