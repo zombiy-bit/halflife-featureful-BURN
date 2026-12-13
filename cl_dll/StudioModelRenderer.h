@@ -92,6 +92,8 @@ public:
 	// GL&D3D vs. Software renderer finishing functions
 	virtual void StudioRenderFinal_Software();
 	virtual void StudioRenderFinal_Hardware();
+	// Draw the SDHLT BSPX lightmap pass for one studio body part (OpenGL only).
+	void StudioRenderLightmapOverlay(int bodyPart, int rendermode);
 
 	// Player specific data
 	// Determine pitch and blending amounts for players
