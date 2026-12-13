@@ -2091,7 +2091,8 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 	if (!m_pCurrentEntity || !m_pStudioHeader || !m_pRenderModel ||
 		!m_pRenderModel->cache.data || rendermode != kRenderNormal ||
 		IEngineStudio.GetForceFaceFlags() != 0 ||
-		!SDHLT_IsTaggedEntity(m_pCurrentEntity))
+		!SDHLT_IsTaggedEntity(m_pCurrentEntity) ||
+		m_nTopColor != 0 || m_nBottomColor != 0)
 		return;
 
 	if (m_pStudioHeader->textureindex <= 0 || m_pStudioHeader->numtextures <= 0 ||
@@ -2560,7 +2561,8 @@ void CStudioModelRenderer::SetRemapColorsForPlayer()
 
 void CStudioModelRenderer::SetupLighting(alight_t& lighting)
 {
-	if (SDHLT_IsTaggedEntity(m_pCurrentEntity) && IEngineStudio.IsHardware() == 1)
+	if (SDHLT_IsTaggedEntity(m_pCurrentEntity) && IEngineStudio.IsHardware() == 1 &&
+		m_nTopColor == 0 && m_nBottomColor == 0)
 	{
 		lighting.color = Vector(1.0f, 1.0f, 1.0f);
 		lighting.ambientlight = 255;
