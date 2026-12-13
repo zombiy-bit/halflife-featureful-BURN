@@ -9,6 +9,8 @@
 // routines for setting up to draw 3DStudio models
 
 #include "windows_lean.h"
+#include "const.h"
+#include "render_api.h"
 #include "gl_dynamic.h"
 
 #include <cstdlib>
@@ -36,6 +38,7 @@
 
 // The global studio API is defined below; declare it before the SDHLT helpers.
 extern engine_studio_api_t IEngineStudio;
+extern render_api_t *g_SDHLTRenderAPI;
 
 #if OPENGL_AVAILABLE
 #define GL_CLAMP_TO_EDGE 0x812F
@@ -57,6 +60,15 @@ struct SDHLTModelLightmapAsset
 	}
 };
 
+struct SDHLTModelLightmapV2Record
+{
+	unsigned int textureWidth, textureHeight, sampleWidth, sampleHeight;
+	unsigned int recordFlags, bakedEncoding, lightEncoding;
+	std::vector<unsigned char> bakedPalette, bakedIndices, lightPalette, lightIndices, alphaMask;
+};
+static std::map<int, std::map<int, SDHLTModelLightmapV2Record> > g_SDHLTModelLightmapV2Records;
+static std::map<int, std::map<int, int> > g_SDHLTBakedTextureIndices;
+static std::map<int, std::vector<unsigned int> > g_SDHLTOwnedBakedTextures;
 static std::map<int, std::set<int> > g_SDHLTModelLightmapRecords;
 static std::map<int, SDHLTModelLightmapAsset> g_SDHLTModelLightmapAssets;
 static std::string g_SDHLTLoadedMap;
@@ -87,6 +99,16 @@ static unsigned int SDHLT_ReadLE32(const unsigned char* p)
 
 static void SDHLT_ClearModelLightmapState()
 {
+	if (g_SDHLTRenderAPI && g_SDHLTRenderAPI->GL_FreeTexture)
+	{
+		for (std::map<int, std::vector<unsigned int> >::iterator it = g_SDHLTOwnedBakedTextures.begin();
+			it != g_SDHLTOwnedBakedTextures.end(); ++it)
+			for (size_t n = 0; n < it->second.size(); ++n)
+				g_SDHLTRenderAPI->GL_FreeTexture(it->second[n]);
+	}
+	g_SDHLTOwnedBakedTextures.clear();
+	g_SDHLTBakedTextureIndices.clear();
+	g_SDHLTModelLightmapV2Records.clear();
 	g_SDHLTModelLightmapRecords.clear();
 	g_SDHLTModelLightmapAssets.clear();
 	g_SDHLTLoggedEntities.clear();
@@ -225,6 +247,73 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 	else if (!lumpData)
 		gEngfuncs.Con_DPrintf("SDHLT lightmaps: BSPX directory has no SDHLT_MDL_LIGHTING lump\n");
 
+	unsigned int v2ValidRecords = 0;
+	if (lumpData && lumpLength >= 12 && memcmp(lumpData, "SDML", 4) == 0 &&
+		SDHLT_ReadLE32(lumpData + 4) == 2)
+	{
+		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
+		size_t v2Cursor = 12;
+		const size_t v2HeaderBytes = 16u * 4u;
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v2 declares %u embedded texture records\\n", recordCount);
+		if (recordCount <= 131072)
+		{
+			for (unsigned int record = 0; record < recordCount; ++record)
+			{
+				if (v2Cursor > (size_t)lumpLength || v2HeaderBytes > (size_t)lumpLength - v2Cursor) break;
+				const unsigned char* h = lumpData + v2Cursor;
+				const unsigned int instanceId = SDHLT_ReadLE32(h + 0);
+				const unsigned int modelId = SDHLT_ReadLE32(h + 4);
+				const unsigned int textureIndex = SDHLT_ReadLE32(h + 8);
+				const unsigned int tw = SDHLT_ReadLE32(h + 12);
+				const unsigned int th = SDHLT_ReadLE32(h + 16);
+				const unsigned int sw = SDHLT_ReadLE32(h + 20);
+				const unsigned int sh = SDHLT_ReadLE32(h + 24);
+				const unsigned int uv = SDHLT_ReadLE32(h + 28);
+				const unsigned int styles = SDHLT_ReadLE32(h + 32);
+				const unsigned int style = SDHLT_ReadLE32(h + 36);
+				const unsigned int rflags = SDHLT_ReadLE32(h + 40);
+				const unsigned int bakedBytes = SDHLT_ReadLE32(h + 44);
+				const unsigned int bakedEnc = SDHLT_ReadLE32(h + 48);
+				const unsigned int lightBytes = SDHLT_ReadLE32(h + 52);
+				const unsigned int lightEnc = SDHLT_ReadLE32(h + 56);
+				const unsigned int alphaBytes = SDHLT_ReadLE32(h + 60);
+				v2Cursor += v2HeaderBytes;
+				const unsigned long long fullPixels = (unsigned long long)tw * th;
+				const unsigned long long samplePixels = (unsigned long long)sw * sh;
+				const unsigned int expectedAlpha = (rflags & 1u) ? (unsigned int)((fullPixels + 7ull) / 8ull) : 0u;
+				const unsigned long long payloadBytes = 768ull + bakedBytes + 768ull + lightBytes + alphaBytes;
+				const bool valid = instanceId > 0 && instanceId <= 65535 && modelId == instanceId &&
+					textureIndex < MAXSTUDIOSKINS && tw > 0 && th > 0 && tw <= 8192 && th <= 8192 &&
+					sw > 0 && sh > 0 && sw <= 8192 && sh <= 8192 && uv == 1 && styles == 1 &&
+					style == 0 && (rflags & ~1u) == 0 && bakedEnc <= 1 && lightEnc <= 1 &&
+					fullPixels <= 64ull * 1024ull * 1024ull && samplePixels <= 64ull * 1024ull * 1024ull &&
+					alphaBytes == expectedAlpha && (bakedEnc != 0 || bakedBytes == fullPixels) &&
+					(lightEnc != 0 || lightBytes == samplePixels) &&
+					payloadBytes <= (unsigned long long)((size_t)lumpLength - v2Cursor);
+				if (!valid)
+				{
+					gEngfuncs.Con_DPrintf("SDHLT lightmaps: rejected SDML v2 record %u for instance %u\\n", record, instanceId);
+					if (payloadBytes <= (unsigned long long)((size_t)lumpLength - v2Cursor))
+						v2Cursor += (size_t)payloadBytes;
+					else break;
+					continue;
+				}
+				SDHLTModelLightmapV2Record item;
+				item.textureWidth=tw; item.textureHeight=th; item.sampleWidth=sw; item.sampleHeight=sh;
+				item.recordFlags=rflags; item.bakedEncoding=bakedEnc; item.lightEncoding=lightEnc;
+				item.bakedPalette.assign(lumpData+v2Cursor,lumpData+v2Cursor+768); v2Cursor+=768;
+				item.bakedIndices.assign(lumpData+v2Cursor,lumpData+v2Cursor+bakedBytes); v2Cursor+=bakedBytes;
+				item.lightPalette.assign(lumpData+v2Cursor,lumpData+v2Cursor+768); v2Cursor+=768;
+				item.lightIndices.assign(lumpData+v2Cursor,lumpData+v2Cursor+lightBytes); v2Cursor+=lightBytes;
+				if(alphaBytes){item.alphaMask.assign(lumpData+v2Cursor,lumpData+v2Cursor+alphaBytes);v2Cursor+=alphaBytes;}
+				g_SDHLTModelLightmapV2Records[(int)instanceId][(int)textureIndex]=item;
+				++v2ValidRecords;
+			}
+		}
+		else gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v2 record count %u exceeds safety limit\\n",recordCount);
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: accepted %u embedded v2 record(s) for %u instances\\n",
+			v2ValidRecords,(unsigned int)g_SDHLTModelLightmapV2Records.size());
+	}
 	unsigned int validRecords = 0;
 	if (lumpData && lumpLength >= 12 && memcmp(lumpData, "SDML", 4) == 0 &&
 		SDHLT_ReadLE32(lumpData + 4) == 1)
@@ -372,6 +461,101 @@ static SDHLTModelLightmapAsset* SDHLT_GetModelLightmapAsset(int instanceId, int 
 
 	g_SDHLTModelLightmapAssets[instanceId] = asset;
 	return asset.model ? &g_SDHLTModelLightmapAssets[instanceId] : NULL;
+}
+
+static bool SDHLT_UnpackBakedIndices(const SDHLTModelLightmapV2Record& data,
+	std::vector<unsigned char>& output, size_t expected)
+{
+	output.clear();
+	if (data.bakedEncoding == 0)
+	{
+		if (data.bakedIndices.size() != expected) return false;
+		output = data.bakedIndices;
+		return true;
+	}
+	if (data.bakedEncoding != 1) return false;
+	size_t cursor = 0;
+	output.reserve(expected);
+	while (cursor < data.bakedIndices.size() && output.size() < expected)
+	{
+		const unsigned int control = data.bakedIndices[cursor++];
+		const size_t count = (control & 0x80u) ? ((control & 0x7Fu) + 1u) : (control + 1u);
+		if (count > expected - output.size()) return false;
+		if (control & 0x80u)
+		{
+			if (cursor >= data.bakedIndices.size()) return false;
+			output.insert(output.end(), count, data.bakedIndices[cursor++]);
+		}
+		else
+		{
+			if (count > data.bakedIndices.size() - cursor) return false;
+			output.insert(output.end(), data.bakedIndices.begin()+cursor, data.bakedIndices.begin()+cursor+count);
+			cursor += count;
+		}
+	}
+	return cursor == data.bakedIndices.size() && output.size() == expected;
+}
+
+static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
+{
+	if (!g_SDHLTRenderAPI || !g_SDHLTRenderAPI->GL_CreateTexture ||
+		!g_SDHLTRenderAPI->GL_FreeTexture || !sourceHeader ||
+		sourceHeader->textureindex <= 0 || sourceHeader->numtextures <= 0 ||
+		sourceHeader->numtextures > MAXSTUDIOSKINS)
+		return false;
+	std::map<int, std::map<int, SDHLTModelLightmapV2Record> >::const_iterator records =
+		g_SDHLTModelLightmapV2Records.find(instanceId);
+	if (records == g_SDHLTModelLightmapV2Records.end()) return false;
+	if (!g_SDHLTBakedTextureIndices[instanceId].empty()) return true;
+
+	mstudiotexture_t* sourceTextures = (mstudiotexture_t*)((byte*)sourceHeader+sourceHeader->textureindex);
+	for (std::map<int, SDHLTModelLightmapV2Record>::const_iterator rec=records->second.begin();rec!=records->second.end();++rec)
+	{
+		const int ti=rec->first;
+		const SDHLTModelLightmapV2Record& data=rec->second;
+		if(ti<0||ti>=sourceHeader->numtextures||sourceTextures[ti].width!=(int)data.textureWidth||
+			sourceTextures[ti].height!=(int)data.textureHeight) continue;
+		const size_t pixels=(size_t)data.textureWidth*data.textureHeight;
+		std::vector<unsigned char> indices;
+		if(!SDHLT_UnpackBakedIndices(data,indices,pixels)) continue;
+		std::vector<unsigned char> rgba(pixels*4u,255);
+		for(size_t p=0;p<pixels;++p)
+		{
+			const unsigned int pi=indices[p];
+			rgba[p*4+0]=data.bakedPalette[pi*3+0];
+			rgba[p*4+1]=data.bakedPalette[pi*3+1];
+			rgba[p*4+2]=data.bakedPalette[pi*3+2];
+			if(!data.alphaMask.empty()&&(data.alphaMask[p>>3]&(1u<<(p&7u)))==0) rgba[p*4+3]=0;
+		}
+		char name[256];
+		snprintf(name,sizeof(name),"*sdhltlm_%s_%04d_%02d",g_SDHLTMapName.c_str(),instanceId,ti);
+		texFlags_t flags=TF_CLAMP;
+		if(!data.alphaMask.empty()) flags=(texFlags_t)(flags|TF_HAS_ALPHA);
+		const int tex=g_SDHLTRenderAPI->GL_CreateTexture(name,(int)data.textureWidth,(int)data.textureHeight,&rgba[0],flags);
+		if(tex>0)
+		{
+			g_SDHLTBakedTextureIndices[instanceId][ti]=tex;
+			g_SDHLTOwnedBakedTextures[instanceId].push_back((unsigned int)tex);
+		}
+	}
+	if(g_SDHLTBakedTextureIndices[instanceId].empty()) return false;
+	gEngfuncs.Con_DPrintf("SDHLT lightmaps: created %u embedded baked texture(s) for instance %d\\n",
+		(unsigned int)g_SDHLTBakedTextureIndices[instanceId].size(),instanceId);
+	return true;
+}
+
+void SDHLT_ReloadLightmaps_f(void)
+{
+#if OPENGL_AVAILABLE
+	SDHLT_ClearModelLightmapState();
+	g_SDHLTLoadedMap.clear();
+	g_SDHLTMapName.clear();
+	g_SDHLTMapLoadAttempted=false;
+	g_SDHLTMapLastAttemptFrame=-100000;
+	gEngfuncs.Con_Printf("SDHLT lightmaps: cache cleared; BSPX will be reloaded on the next model draw\\n");
+#else
+	gEngfuncs.Con_Printf("SDHLT lightmaps: OpenGL renderer is unavailable\\n");
+#endif
 }
 
 #endif
@@ -2165,6 +2349,45 @@ StudioRenderFinal_Hardware
 
 ====================
 */
+bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& originalIndices)
+{
+#if OPENGL_AVAILABLE
+	if(!m_pCurrentEntity||!SDHLT_IsTaggedEntity(m_pCurrentEntity)||!m_pStudioHeader||
+		!m_pRenderModel||!m_pRenderModel->cache.data||m_nTopColor||m_nBottomColor) return false;
+	const int id=(int)((unsigned int)m_pCurrentEntity->curstate.iuser1&0xFFFFu);
+	if(g_SDHLTModelLightmapV2Records.find(id)==g_SDHLTModelLightmapV2Records.end())
+	{
+		SDHLT_LoadModelLightmapRecords(m_nFrameCount);
+		if(g_SDHLTModelLightmapV2Records.find(id)==g_SDHLTModelLightmapV2Records.end()) return false;
+	}
+	if(!SDHLT_CreateBakedTextures(id,(studiohdr_t*)m_pStudioHeader)) return false;
+	studiohdr_t* hdr=(studiohdr_t*)m_pStudioHeader;
+	mstudiotexture_t* tex=(mstudiotexture_t*)((byte*)m_pRenderModel->cache.data+hdr->textureindex);
+	originalIndices.assign(hdr->numtextures,0);
+	bool changed=false;
+	for(int i=0;i<hdr->numtextures;++i)
+	{
+		originalIndices[i]=tex[i].index;
+		std::map<int,int>::const_iterator it=g_SDHLTBakedTextureIndices[id].find(i);
+		if(it!=g_SDHLTBakedTextureIndices[id].end()){tex[i].index=it->second;changed=true;}
+	}
+	return changed;
+#else
+	return false;
+#endif
+}
+
+void CStudioModelRenderer::StudioRestoreBSPXBakedTextures(const std::vector<int>& originalIndices)
+{
+#if OPENGL_AVAILABLE
+	if(!m_pRenderModel||!m_pRenderModel->cache.data||!m_pStudioHeader||
+		originalIndices.size()!=(size_t)m_pStudioHeader->numtextures) return;
+	studiohdr_t* hdr=(studiohdr_t*)m_pStudioHeader;
+	mstudiotexture_t* tex=(mstudiotexture_t*)((byte*)m_pRenderModel->cache.data+hdr->textureindex);
+	for(int i=0;i<hdr->numtextures;++i) tex[i].index=originalIndices[i];
+#endif
+}
+
 void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int rendermode)
 {
 #if OPENGL_AVAILABLE
@@ -2219,6 +2442,9 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 
 	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
 	const int instanceId = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
+	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
+	if (g_SDHLTModelLightmapV2Records.find(instanceId) != g_SDHLTModelLightmapV2Records.end())
+		return; // v2 uses one baked replacement texture in the original geometry pass.
 	gEngfuncs.Con_DPrintf("SDHLT lightmaps: tagged entity %d resolves to instance %d\n",
 		entityIndex, instanceId);
 	std::map<int, std::set<int> >::const_iterator records =
@@ -2357,8 +2583,13 @@ void CStudioModelRenderer::StudioRenderFinal_Hardware()
 			}
 
 			IEngineStudio.GL_SetRenderMode(rendermode);
+			std::vector<int> originalBakedTextureIndices;
+			const bool usingEmbeddedBakedTexture = StudioApplyBSPXBakedTextures(originalBakedTextureIndices);
 			IEngineStudio.StudioDrawPoints();
-			StudioRenderLightmapOverlay(i, rendermode);
+			if (usingEmbeddedBakedTexture)
+				StudioRestoreBSPXBakedTextures(originalBakedTextureIndices);
+			else
+				StudioRenderLightmapOverlay(i, rendermode);
 			IEngineStudio.GL_StudioDrawShadow();
 
 			if (m_reinforceNoneCulling)
