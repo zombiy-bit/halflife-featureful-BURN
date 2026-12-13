@@ -1558,7 +1558,7 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 		// get remap colors
 		SetRemapColors();
 
-		if (HasFullbrightSupportInEngine() || IEngineStudio.IsHardware() != 1 || !StudioGetFullbright(m_pRenderModel))
+		if (SDHLT_IsTaggedEntity(m_pCurrentEntity) || HasFullbrightSupportInEngine() || IEngineStudio.IsHardware() != 1 || !StudioGetFullbright(m_pRenderModel))
 		{
 			lighting.plightvec = dir;
 			SetupLighting(lighting);
@@ -2090,54 +2090,64 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 	if (!m_pCurrentEntity || !m_pStudioHeader || !m_pRenderModel ||
 		!m_pRenderModel->cache.data || rendermode != kRenderNormal ||
 		IEngineStudio.GetForceFaceFlags() != 0 ||
-		((unsigned int)m_pCurrentEntity->curstate.iuser1 & SDHLT_MODEL_LIGHTMAP_TAG_MASK) != SDHLT_MODEL_LIGHTMAP_TAG)
+		!SDHLT_IsTaggedEntity(m_pCurrentEntity))
 		return;
 
 	if (m_pStudioHeader->textureindex <= 0 || m_pStudioHeader->numtextures <= 0 ||
 		m_pStudioHeader->numtextures > MAXSTUDIOSKINS)
 		return;
 
-	SDHLT_LoadModelLightmaps();
-	if (g_SDHLTModelLightmaps.empty() || !g_iSDHLTWhiteTex)
+	SDHLT_LoadModelLightmapRecords();
+	const int instanceId = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
+	std::map<int, std::set<int> >::const_iterator records =
+		g_SDHLTModelLightmapRecords.find(instanceId);
+	if (records == g_SDHLTModelLightmapRecords.end() || records->second.empty())
 		return;
 
-	const int instanceId = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
+	SDHLTModelLightmapAsset* asset = SDHLT_GetModelLightmapAsset(instanceId);
+	if (!asset || asset->textureCount != m_pStudioHeader->numtextures ||
+		asset->whiteTextureIndex <= 0)
+		return;
+
 	studiohdr_t* pHdr = (studiohdr_t*)m_pStudioHeader;
 	mstudiotexture_t* pTexture =
 		(mstudiotexture_t*)((byte*)m_pRenderModel->cache.data + pHdr->textureindex);
 
 	std::vector<int> originalTextureIndices;
+	std::vector<int> originalTextureFlags;
 	originalTextureIndices.resize(pHdr->numtextures);
+	originalTextureFlags.resize(pHdr->numtextures);
 	bool hasLightmap = false;
 
 	for (int i = 0; i < pHdr->numtextures; ++i)
 	{
 		originalTextureIndices[i] = pTexture[i].index;
-		pTexture[i].index = (int)g_iSDHLTWhiteTex;
+		originalTextureFlags[i] = pTexture[i].flags;
 
-		// Keep view-dependent, transparent and explicitly fullbright materials
-		// unchanged in this first runtime pass.
-		// In Xash3D FWGS STUDIO_NF_TRANSPARENT is the masked/alpha-test
-		// material flag. STUDIO_NF_ALPHA in the legacy SDK header overlaps
-		// Xash3D's smooth-shading bit, so it must not be used here.
-		if (pTexture[i].flags & (STUDIO_NF_CHROME | STUDIO_NF_TRANSPARENT |
-			STUDIO_NF_ADDITIVE | STUDIO_NF_FULLBRIGHT | STUDIO_NF_NORMALMAP |
-			STUDIO_NF_GLOSSMAP | STUDIO_NF_GLOSSPOWER | 0x0400 | 0x2000))
-			continue;
-
-		std::map<std::pair<int, int>, SDHLTModelLightmapTexture>::const_iterator found =
-			g_SDHLTModelLightmaps.find(std::make_pair(instanceId, i));
-		if (found != g_SDHLTModelLightmaps.end())
+		// Every unlit material uses the dedicated white helper texture. For a
+		// mapped material use the matching helper slot, which the Xash model
+		// loader has already registered in its own GL texture table.
+		pTexture[i].index = asset->whiteTextureIndex;
+		if (records->second.find(i) != records->second.end() &&
+			i < (int)asset->textureIndices.size() && asset->textureIndices[i] > 0)
 		{
-			pTexture[i].index = (int)found->second.texture;
+			pTexture[i].index = asset->textureIndices[i];
 			hasLightmap = true;
 		}
+
+		// Render this second pass as plain opaque geometry. Depth-equal makes
+		// alpha holes and non-depth-writing translucent surfaces keep the
+		// result from the original pass; the white helper texture is a no-op.
+		pTexture[i].flags = 0;
 	}
 
 	if (!hasLightmap)
 	{
 		for (int i = 0; i < pHdr->numtextures; ++i)
+		{
 			pTexture[i].index = originalTextureIndices[i];
+			pTexture[i].flags = originalTextureFlags[i];
+		}
 		return;
 	}
 
@@ -2154,16 +2164,16 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 	glGetIntegerv(GL_DEPTH_FUNC, &oldDepthFunc);
 	glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &oldTextureEnv);
 
-	// Multiply the already-rendered MDL albedo (and its existing entity
-	// lighting) by the independent RGB lightmap. GL_REPLACE prevents the
-	// renderer's vertex-light colour from being multiplied a second time.
+	IEngineStudio.StudioSetupModel(bodyPart, (void**)&m_pBodyPart, (void**)&m_pSubModel);
+	IEngineStudio.GL_SetRenderMode(rendermode);
+
+	// The first pass is unlit albedo. This second pass multiplies it by the
+	// independently loaded RGB lightmap. GL_REPLACE ignores studio vertex
+	// colour, and GL_DST_COLOR/GL_ZERO computes framebuffer * lightmap.
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_DST_COLOR, GL_ZERO);
 	glDepthMask(GL_FALSE);
 	glDepthFunc(GL_EQUAL);
-
-	IEngineStudio.StudioSetupModel(bodyPart, (void**)&m_pBodyPart, (void**)&m_pSubModel);
-	IEngineStudio.GL_SetRenderMode(rendermode);
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
 	IEngineStudio.StudioDrawPoints();
 
@@ -2175,7 +2185,10 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 		glDisable(GL_BLEND);
 
 	for (int i = 0; i < pHdr->numtextures; ++i)
+	{
 		pTexture[i].index = originalTextureIndices[i];
+		pTexture[i].flags = originalTextureFlags[i];
+	}
 #endif
 }
 
@@ -2546,6 +2559,15 @@ void CStudioModelRenderer::SetRemapColorsForPlayer()
 
 void CStudioModelRenderer::SetupLighting(alight_t& lighting)
 {
+	if (SDHLT_IsTaggedEntity(m_pCurrentEntity) && IEngineStudio.IsHardware() == 1)
+	{
+		lighting.color = Vector(1.0f, 1.0f, 1.0f);
+		lighting.ambientlight = 255;
+		lighting.shadelight = 0;
+		IEngineStudio.StudioSetupLighting(&lighting);
+		return;
+	}
+
 	IEngineStudio.StudioDynamicLight(m_pCurrentEntity, &lighting);
 
 	if (m_pCurrentEntity->curstate.effects & EF_MODEL_BRIGHT)
