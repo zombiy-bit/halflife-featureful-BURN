@@ -32,7 +32,7 @@ void CEnvModelShadow::KeyValue(KeyValueData* pkvd)
         if (m_iSDHLTLightmapId < 1 || m_iSDHLTLightmapId > 65535)
             m_iSDHLTLightmapId = 0;
         pkvd->fHandled = TRUE;
-        ALERT(at_console, "SDHLT lightmaps: env_model_shadow parsed lightmap id %d\\n",
+        ALERT(at_console, "SDHLT lightmaps: env_model_shadow parsed lightmap id %d\n",
             m_iSDHLTLightmapId);
         return;
     }
@@ -89,7 +89,7 @@ void CEnvModelShadow::Spawn()
     // KeyValue ran before the C++ entity instance was created.
     if (((unsigned int)preservedLightmapTag & 0xFFFF0000u) == 0x53440000u)
         pev->iuser1 = preservedLightmapTag;
-    ALERT(at_console, "SDHLT lightmaps: env_model_shadow spawned '%s', key id %d, iuser1 0x%08x\\n",
+    ALERT(at_console, "SDHLT lightmaps: env_model_shadow spawned '%s', key id %d, iuser1 0x%08x\n",
         STRING(pev->model), m_iSDHLTLightmapId, (unsigned int)pev->iuser1);
 
     pev->movetype = MOVETYPE_NONE;
