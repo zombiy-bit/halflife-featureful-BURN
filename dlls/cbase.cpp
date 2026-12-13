@@ -774,6 +774,11 @@ void CBaseEntity::KeyValue(KeyValueData* pkvd)
 	} else if (FStrEq(pkvd->szKeyName, "displayname")) {
 		m_displayName = ALLOC_STRING( pkvd->szValue );
 		pkvd->fHandled = true;
+	} else if (FStrEq(pkvd->szKeyName, "sdhlt_mdl_lightmap")) {
+		// SDHLT writes a stable per-instance lighting record id into BSP entities.
+		// iuser1 is transmitted in entity_state_t and is consumed by the client renderer.
+		pev->iuser1 = atoi(pkvd->szValue);
+		pkvd->fHandled = true;
 	} else {
 		pkvd->fHandled = false;
 	}
