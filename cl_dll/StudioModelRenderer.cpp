@@ -13,6 +13,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <stdio.h>
 #include <map>
 #include <set>
 #include <string>
@@ -192,7 +193,7 @@ static void SDHLT_LoadModelLightmapRecords()
 		size_t cursor = 12;
 		const size_t headerBytes = 9u * 4u;
 
-		if (recordCount <= 65536)
+		if (recordCount <= 131072)
 		{
 			for (unsigned int record = 0; record < recordCount; ++record)
 			{
@@ -217,7 +218,7 @@ static void SDHLT_LoadModelLightmapRecords()
 					break;
 
 				if (instanceId > 0 && instanceId <= 65535 &&
-					modelId == instanceId && textureIndex <= 4096 &&
+					modelId == instanceId && textureIndex < MAXSTUDIOSKINS &&
 					width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
 					uvChannel == 1 && styleCount == 1 && styleId == 0 &&
 					expectedBytes == rgbBytes && expectedBytes <= 64ull * 1024ull * 1024ull)
@@ -2138,7 +2139,7 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 		// Render this second pass as plain opaque geometry. Depth-equal makes
 		// alpha holes and non-depth-writing translucent surfaces keep the
 		// result from the original pass; the white helper texture is a no-op.
-		pTexture[i].flags = 0;
+		pTexture[i].flags = originalTextureFlags[i] & STUDIO_NF_TWOSIDE;
 	}
 
 	if (!hasLightmap)
