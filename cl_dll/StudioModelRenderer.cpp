@@ -34,6 +34,9 @@
 #include <vector>
 #include "clamp.h"
 
+// The global studio API is defined below; declare it before the SDHLT helpers.
+extern engine_studio_api_t IEngineStudio;
+
 #if OPENGL_AVAILABLE
 #define GL_CLAMP_TO_EDGE 0x812F
 
