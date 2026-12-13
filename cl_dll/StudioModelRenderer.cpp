@@ -1559,7 +1559,8 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 		// get remap colors
 		SetRemapColors();
 
-		if (SDHLT_IsTaggedEntity(m_pCurrentEntity) || HasFullbrightSupportInEngine() || IEngineStudio.IsHardware() != 1 || !StudioGetFullbright(m_pRenderModel))
+		if ((SDHLT_IsTaggedEntity(m_pCurrentEntity) && m_nTopColor == 0 && m_nBottomColor == 0) ||
+			HasFullbrightSupportInEngine() || IEngineStudio.IsHardware() != 1 || !StudioGetFullbright(m_pRenderModel))
 		{
 			lighting.plightvec = dir;
 			SetupLighting(lighting);
