@@ -41,6 +41,17 @@ typedef void (APIENTRY *GLAPI_glTexImage2D)(GLenum target, GLint level,
 										   const GLvoid *pixels);
 typedef void (APIENTRY *GLAPI_glTexParameteri)(GLenum target, GLenum pname, GLint param);
 
+typedef void (APIENTRY *GLAPI_glBlendFunc)(GLenum sfactor, GLenum dfactor);
+typedef void (APIENTRY *GLAPI_glDepthFunc)(GLenum func);
+typedef void (APIENTRY *GLAPI_glDepthMask)(GLboolean flag);
+typedef void (APIENTRY *GLAPI_glDisable)(GLenum cap);
+typedef void (APIENTRY *GLAPI_glEnable)(GLenum cap);
+typedef void (APIENTRY *GLAPI_glGetBooleanv)(GLenum pname, GLboolean *data);
+typedef void (APIENTRY *GLAPI_glGetIntegerv)(GLenum pname, GLint *data);
+typedef void (APIENTRY *GLAPI_glGetTexEnviv)(GLenum target, GLenum pname, GLint *params);
+typedef GLboolean (APIENTRY *GLAPI_glIsEnabled)(GLenum cap);
+typedef void (APIENTRY *GLAPI_glTexEnvi)(GLenum target, GLenum pname, GLint param);
+
 // For fog
 extern GLAPI_glFogi GL_glFogi;
 
@@ -50,6 +61,18 @@ extern GLAPI_glGenTextures GL_glGenTextures;
 extern GLAPI_glBindTexture GL_glBindTexture;
 extern GLAPI_glTexImage2D GL_glTexImage2D;
 extern GLAPI_glTexParameteri GL_glTexParameteri;
+
+// Studio lightmap overlay state functions
+extern GLAPI_glBlendFunc GL_glBlendFunc;
+extern GLAPI_glDepthFunc GL_glDepthFunc;
+extern GLAPI_glDepthMask GL_glDepthMask;
+extern GLAPI_glDisable GL_glDisable;
+extern GLAPI_glEnable GL_glEnable;
+extern GLAPI_glGetBooleanv GL_glGetBooleanv;
+extern GLAPI_glGetIntegerv GL_glGetIntegerv;
+extern GLAPI_glGetTexEnviv GL_glGetTexEnviv;
+extern GLAPI_glIsEnabled GL_glIsEnabled;
+extern GLAPI_glTexEnvi GL_glTexEnvi;
 
 #endif
 
