@@ -48,10 +48,11 @@ struct SDHLTModelLightmapAsset
 	model_t* model;
 	int textureCount;
 	int whiteTextureIndex;
+	int lastAttemptFrame;
 	std::vector<int> textureIndices;
 
 	SDHLTModelLightmapAsset()
-		: attempted(false), model(NULL), textureCount(0), whiteTextureIndex(0)
+		: attempted(false), model(NULL), textureCount(0), whiteTextureIndex(0), lastAttemptFrame(-100000)
 	{
 	}
 };
@@ -61,6 +62,10 @@ static std::map<int, SDHLTModelLightmapAsset> g_SDHLTModelLightmapAssets;
 static std::string g_SDHLTLoadedMap;
 static std::string g_SDHLTMapName;
 static bool g_SDHLTMapLoadAttempted = false;
+static int g_SDHLTMapLastAttemptFrame = -100000;
+static std::set<int> g_SDHLTLoggedEntities;
+static std::set<int> g_SDHLTLoggedOverlays;
+static bool g_SDHLTLoggedMissingGL = false;
 
 static const unsigned int SDHLT_MODEL_LIGHTMAP_TAG = 0x53440000u;
 static const unsigned int SDHLT_MODEL_LIGHTMAP_TAG_MASK = 0xFFFF0000u;
@@ -125,39 +130,56 @@ static bool SDHLT_GetCurrentMapPaths(std::string& bspPath, std::string& mapName)
 	return !mapName.empty();
 }
 
-static void SDHLT_LoadModelLightmapRecords()
+static void SDHLT_LoadModelLightmapRecords(int frameCount)
 {
 	if (!gEngfuncs.COM_LoadFile || !gEngfuncs.COM_FreeFile)
+	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: COM_LoadFile/COM_FreeFile unavailable\n");
 		return;
+	}
 
 	std::string bspPath;
 	std::string mapName;
 	if (!SDHLT_GetCurrentMapPaths(bspPath, mapName))
+	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: could not resolve current BSP path\n");
 		return;
+	}
 
-	if (g_SDHLTMapLoadAttempted && g_SDHLTLoadedMap == bspPath)
-		return;
-
-	if (g_SDHLTMapLoadAttempted && g_SDHLTLoadedMap != bspPath)
+	if (g_SDHLTLoadedMap != bspPath)
+	{
 		SDHLT_ClearModelLightmapState();
+		g_SDHLTLoadedMap = bspPath;
+		g_SDHLTMapName = mapName;
+		g_SDHLTMapLoadAttempted = false;
+		g_SDHLTMapLastAttemptFrame = -100000;
+	}
 
-	g_SDHLTLoadedMap = bspPath;
-	g_SDHLTMapName = mapName;
-	g_SDHLTMapLoadAttempted = true;
+	if (g_SDHLTMapLoadAttempted || frameCount - g_SDHLTMapLastAttemptFrame < 30)
+		return;
+
+	g_SDHLTMapLastAttemptFrame = frameCount;
+	gEngfuncs.Con_DPrintf("SDHLT lightmaps: loading BSPX data from '%s'\n", bspPath.c_str());
 
 	int fileLength = 0;
 	unsigned char* fileData = (unsigned char*)gEngfuncs.COM_LoadFile(bspPath.c_str(), 5, &fileLength);
 	if (!fileData || fileLength < 8)
 	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: COM_LoadFile failed for '%s' (length %d); will retry\n",
+			bspPath.c_str(), fileLength);
 		if (fileData)
 			gEngfuncs.COM_FreeFile(fileData);
 		return;
 	}
 
+	// Once the BSP is readable, a missing/invalid BSPX directory is a final
+	// result for this map. A transient file-load failure above is retried.
+	g_SDHLTMapLoadAttempted = true;
 	const unsigned char* lumpData = NULL;
 	int lumpLength = 0;
 	const int scanStart = fileLength - 8;
 	const int scanEnd = (scanStart > 8 + 32 * 128) ? scanStart - (8 + 32 * 128) : 0;
+	bool foundDirectory = false;
 
 	for (int pos = scanStart; pos >= scanEnd; --pos)
 	{
@@ -170,6 +192,8 @@ static void SDHLT_LoadModelLightmapRecords()
 		if ((unsigned long long)pos + 8ull + (unsigned long long)numLumps * 32ull != (unsigned long long)fileLength)
 			continue;
 
+		foundDirectory = true;
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: BSPX directory found (%u lump(s))\n", numLumps);
 		for (unsigned int i = 0; i < numLumps; ++i)
 		{
 			const unsigned char* entry = fileData + pos + 8 + i * 32;
@@ -180,21 +204,33 @@ static void SDHLT_LoadModelLightmapRecords()
 			const unsigned int dataLength = SDHLT_ReadLE32(entry + 28);
 			if (fileOffset > (unsigned int)fileLength ||
 				dataLength > (unsigned int)fileLength - fileOffset)
-				continue;
+			{
+				gEngfuncs.Con_DPrintf("SDHLT lightmaps: BSPX lump has invalid bounds (offset %u, length %u)\n",
+					fileOffset, dataLength);
+				break;
+			}
 
 			lumpData = fileData + fileOffset;
 			lumpLength = (int)dataLength;
+			gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDHLT_MDL_LIGHTING lump found (%d bytes)\n", lumpLength);
 			break;
 		}
 		break;
 	}
 
+	if (!foundDirectory)
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: no BSPX directory found at end of '%s'\n", bspPath.c_str());
+	else if (!lumpData)
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: BSPX directory has no SDHLT_MDL_LIGHTING lump\n");
+
+	unsigned int validRecords = 0;
 	if (lumpData && lumpLength >= 12 && memcmp(lumpData, "SDML", 4) == 0 &&
 		SDHLT_ReadLE32(lumpData + 4) == 1)
 	{
 		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
 		size_t cursor = 12;
 		const size_t headerBytes = 9u * 4u;
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v1 declares %u record(s)\n", recordCount);
 
 		if (recordCount <= 131072)
 		{
@@ -227,28 +263,55 @@ static void SDHLT_LoadModelLightmapRecords()
 					expectedBytes == rgbBytes && expectedBytes <= 64ull * 1024ull * 1024ull)
 				{
 					g_SDHLTModelLightmapRecords[(int)instanceId].insert((int)textureIndex);
+					++validRecords;
+				}
+				else
+				{
+					gEngfuncs.Con_DPrintf("SDHLT lightmaps: rejected record %u (instance %u, model %u, texture %u, %ux%u, uv %u, styles %u, style %u, bytes %u)\n",
+						record, instanceId, modelId, textureIndex, width, height,
+						uvChannel, styleCount, styleId, rgbBytes);
 				}
 
 				cursor += rgbBytes;
 			}
 		}
+		else
+		{
+			gEngfuncs.Con_DPrintf("SDHLT lightmaps: record count %u exceeds safety limit\n", recordCount);
+		}
+	}
+	else if (lumpData)
+	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: unsupported or malformed SDML header\n");
 	}
 
+	gEngfuncs.Con_DPrintf("SDHLT lightmaps: accepted %u record(s) for %u instance(s)\n",
+		validRecords, (unsigned int)g_SDHLTModelLightmapRecords.size());
 	gEngfuncs.COM_FreeFile(fileData);
 }
 
-static SDHLTModelLightmapAsset* SDHLT_GetModelLightmapAsset(int instanceId)
+static SDHLTModelLightmapAsset* SDHLT_GetModelLightmapAsset(int instanceId, int frameCount)
 {
 	std::map<int, SDHLTModelLightmapAsset>::iterator cached =
 		g_SDHLTModelLightmapAssets.find(instanceId);
 	if (cached != g_SDHLTModelLightmapAssets.end())
-		return cached->second.model ? &cached->second : NULL;
+	{
+		if (cached->second.model)
+			return &cached->second;
+		// Resource manifests may download helper MDLs after the first visible
+		// frame. Do not permanently cache a failed Mod_ForName() result.
+		if (frameCount - cached->second.lastAttemptFrame < 60)
+			return NULL;
+		g_SDHLTModelLightmapAssets.erase(cached);
+	}
 
 	SDHLTModelLightmapAsset asset;
 	asset.attempted = true;
+	asset.lastAttemptFrame = frameCount;
 
 	if (!IEngineStudio.Mod_ForName || !IEngineStudio.Mod_Extradata || g_SDHLTMapName.empty())
 	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: studio model API unavailable for instance %d\n", instanceId);
 		g_SDHLTModelLightmapAssets[instanceId] = asset;
 		return NULL;
 	}
@@ -260,6 +323,7 @@ static SDHLTModelLightmapAsset* SDHLT_GetModelLightmapAsset(int instanceId)
 	asset.model = IEngineStudio.Mod_ForName(helperPath, 0);
 	if (!asset.model)
 	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper MDL '%s' is not loaded/available; will retry\n", helperPath);
 		g_SDHLTModelLightmapAssets[instanceId] = asset;
 		return NULL;
 	}
@@ -268,6 +332,7 @@ static SDHLTModelLightmapAsset* SDHLT_GetModelLightmapAsset(int instanceId)
 	if (!helperHeader || helperHeader->textureindex <= 0 ||
 		helperHeader->numtextures < 2 || helperHeader->numtextures > MAXSTUDIOSKINS + 1)
 	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper MDL '%s' has invalid texture header\n", helperPath);
 		asset.model = NULL;
 		g_SDHLTModelLightmapAssets[instanceId] = asset;
 		return NULL;
@@ -277,6 +342,7 @@ static SDHLTModelLightmapAsset* SDHLT_GetModelLightmapAsset(int instanceId)
 		(size_t)helperHeader->numtextures * sizeof(mstudiotexture_t);
 	if (tableEnd > (size_t)helperHeader->length)
 	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper MDL '%s' texture table exceeds file length\n", helperPath);
 		asset.model = NULL;
 		g_SDHLTModelLightmapAssets[instanceId] = asset;
 		return NULL;
@@ -292,7 +358,15 @@ static SDHLTModelLightmapAsset* SDHLT_GetModelLightmapAsset(int instanceId)
 	asset.whiteTextureIndex = helperTextures[asset.textureCount].index;
 
 	if (asset.whiteTextureIndex <= 0)
+	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper MDL '%s' white texture index is invalid (%d)\n",
+			helperPath, asset.whiteTextureIndex);
 		asset.model = NULL;
+	}
+
+	if (asset.model)
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: loaded helper '%s' (%d lightmap slot(s), white texture %d)\n",
+			helperPath, asset.textureCount, asset.whiteTextureIndex);
 
 	g_SDHLTModelLightmapAssets[instanceId] = asset;
 	return asset.model ? &g_SDHLTModelLightmapAssets[instanceId] : NULL;
@@ -2092,36 +2166,79 @@ StudioRenderFinal_Hardware
 void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int rendermode)
 {
 #if OPENGL_AVAILABLE
+	if (!m_pCurrentEntity)
+		return;
+
+	const int entityIndex = m_pCurrentEntity->index;
+	if (g_SDHLTLoggedEntities.insert(entityIndex).second)
+	{
+		const char* modelName = (m_pCurrentEntity->model && m_pCurrentEntity->model->name) ?
+			m_pCurrentEntity->model->name : "<no model>";
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: entity %d model '%s' iuser1=0x%08x\n",
+			entityIndex, modelName, (unsigned int)m_pCurrentEntity->curstate.iuser1);
+	}
+
+	if (!SDHLT_IsTaggedEntity(m_pCurrentEntity))
+		return;
+
 	// OpenGL entry points are resolved dynamically by the client SDK. Never
 	// call the system GL import library directly from this renderer.
 	if (!GL_glBlendFunc || !GL_glDepthFunc || !GL_glDepthMask ||
 		!GL_glDisable || !GL_glEnable || !GL_glGetBooleanv ||
 		!GL_glGetIntegerv || !GL_glGetTexEnviv || !GL_glIsEnabled ||
 		!GL_glTexEnvi)
+	{
+		if (!g_SDHLTLoggedMissingGL)
+		{
+			g_SDHLTLoggedMissingGL = true;
+			gEngfuncs.Con_Printf("SDHLT lightmaps: required OpenGL entry points are unavailable\n");
+		}
 		return;
+	}
 
-	if (!m_pCurrentEntity || !m_pStudioHeader || !m_pRenderModel ||
-		!m_pRenderModel->cache.data || rendermode != kRenderNormal ||
-		IEngineStudio.GetForceFaceFlags() != 0 ||
-		!SDHLT_IsTaggedEntity(m_pCurrentEntity) ||
-		m_nTopColor != 0 || m_nBottomColor != 0)
+	if (!m_pStudioHeader || !m_pRenderModel || !m_pRenderModel->cache.data)
+	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: tagged entity %d has no studio header/cache\n", entityIndex);
 		return;
+	}
+
+	const int forceFaceFlags = IEngineStudio.GetForceFaceFlags();
+	if (rendermode != kRenderNormal || forceFaceFlags != 0 ||
+		m_nTopColor != 0 || m_nBottomColor != 0)
+	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: entity %d skipped (render mode %d, force flags %d, remap %d/%d)\n",
+			entityIndex, rendermode, forceFaceFlags, m_nTopColor, m_nBottomColor);
+		return;
+	}
 
 	if (m_pStudioHeader->textureindex <= 0 || m_pStudioHeader->numtextures <= 0 ||
 		m_pStudioHeader->numtextures > MAXSTUDIOSKINS)
 		return;
 
-	SDHLT_LoadModelLightmapRecords();
+	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
 	const int instanceId = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
+	gEngfuncs.Con_DPrintf("SDHLT lightmaps: tagged entity %d resolves to instance %d\n",
+		entityIndex, instanceId);
 	std::map<int, std::set<int> >::const_iterator records =
 		g_SDHLTModelLightmapRecords.find(instanceId);
 	if (records == g_SDHLTModelLightmapRecords.end() || records->second.empty())
+	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: no BSPX texture records for instance %d\n", instanceId);
 		return;
+	}
 
-	SDHLTModelLightmapAsset* asset = SDHLT_GetModelLightmapAsset(instanceId);
-	if (!asset || asset->textureCount != m_pStudioHeader->numtextures ||
-		asset->whiteTextureIndex <= 0)
+	SDHLTModelLightmapAsset* asset = SDHLT_GetModelLightmapAsset(instanceId, m_nFrameCount);
+	if (!asset)
+	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper asset unavailable for instance %d\n", instanceId);
 		return;
+	}
+	if (asset->textureCount != m_pStudioHeader->numtextures || asset->whiteTextureIndex <= 0)
+	{
+		gEngfuncs.Con_Printf("SDHLT lightmaps: texture count mismatch for instance %d (source %d, helper %d, white %d)\n",
+			instanceId, m_pStudioHeader->numtextures, asset->textureCount, asset->whiteTextureIndex);
+		return;
+	}
 
 	studiohdr_t* pHdr = (studiohdr_t*)m_pStudioHeader;
 	mstudiotexture_t* pTexture =
@@ -2157,6 +2274,7 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 
 	if (!hasLightmap)
 	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: instance %d has no usable helper texture indices\n", instanceId);
 		for (int i = 0; i < pHdr->numtextures; ++i)
 		{
 			pTexture[i].index = originalTextureIndices[i];
@@ -2184,6 +2302,8 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 	// The first pass is unlit albedo. This second pass multiplies it by the
 	// independently loaded RGB lightmap. GL_REPLACE ignores studio vertex
 	// colour, and GL_DST_COLOR/GL_ZERO computes framebuffer * lightmap.
+	if (g_SDHLTLoggedOverlays.insert(instanceId).second)
+		gEngfuncs.Con_Printf("SDHLT lightmaps: applying OpenGL lightmap overlay to instance %d\n", instanceId);
 	GL_glEnable(GL_BLEND);
 	GL_glBlendFunc(GL_DST_COLOR, GL_ZERO);
 	GL_glDepthMask(GL_FALSE);
