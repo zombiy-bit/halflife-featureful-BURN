@@ -12,6 +12,9 @@
 #include "gl_dynamic.h"
 
 #include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
 #include "hud.h"
 #include "cl_util.h"
 #include "com_model.h"
@@ -33,6 +36,214 @@
 #define GL_CLAMP_TO_EDGE 0x812F
 
 static GLuint g_iBlankTex = 0;
+static GLuint g_iSDHLTWhiteTex = 0;
+
+struct SDHLTModelLightmapTexture
+{
+	GLuint texture;
+	int width;
+	int height;
+};
+
+static std::map<std::pair<int, int>, SDHLTModelLightmapTexture> g_SDHLTModelLightmaps;
+static std::string g_SDHLTLoadedMap;
+static bool g_SDHLTMapLoadAttempted = false;
+
+static const unsigned int SDHLT_MODEL_LIGHTMAP_TAG = 0x53440000u;
+static const unsigned int SDHLT_MODEL_LIGHTMAP_TAG_MASK = 0xFFFF0000u;
+
+static unsigned int SDHLT_ReadLE32(const unsigned char* p)
+{
+	return (unsigned int)p[0] |
+		((unsigned int)p[1] << 8) |
+		((unsigned int)p[2] << 16) |
+		((unsigned int)p[3] << 24);
+}
+
+static GLuint SDHLT_CreateRGBTexture(int width, int height, const unsigned char* pixels)
+{
+	if (!GL_glGenTextures || !GL_glBindTexture || !GL_glTexImage2D ||
+		!GL_glTexParameteri || !GL_glPixelStorei || !pixels || width <= 0 || height <= 0)
+		return 0;
+
+	GLuint texture = 0;
+	GLint oldAlignment = 4;
+	glGetIntegerv(GL_UNPACK_ALIGNMENT, &oldAlignment);
+
+	GL_glGenTextures(1, &texture);
+	if (!texture)
+		return 0;
+
+	GL_glBindTexture(GL_TEXTURE_2D, texture);
+	GL_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	GL_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	GL_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	GL_glPixelStorei(GL_UNPACK_ALIGNMENT, oldAlignment);
+	GL_glBindTexture(GL_TEXTURE_2D, 0);
+	return texture;
+}
+
+static void SDHLT_EnsureWhiteTexture()
+{
+	if (g_iSDHLTWhiteTex)
+		return;
+
+	static const unsigned char white[3] = { 255, 255, 255 };
+	g_iSDHLTWhiteTex = SDHLT_CreateRGBTexture(1, 1, white);
+}
+
+static void SDHLT_ClearModelLightmaps()
+{
+	for (std::map<std::pair<int, int>, SDHLTModelLightmapTexture>::iterator it =
+		g_SDHLTModelLightmaps.begin(); it != g_SDHLTModelLightmaps.end(); ++it)
+	{
+		if (it->second.texture)
+			glDeleteTextures(1, &it->second.texture);
+	}
+	g_SDHLTModelLightmaps.clear();
+
+	if (g_iSDHLTWhiteTex)
+	{
+		glDeleteTextures(1, &g_iSDHLTWhiteTex);
+		g_iSDHLTWhiteTex = 0;
+	}
+}
+
+static void SDHLT_LoadModelLightmaps()
+{
+	if (!gEngfuncs.pfnGetLevelName || !gEngfuncs.COM_LoadFile || !gEngfuncs.COM_FreeFile)
+		return;
+
+	const char* levelName = gEngfuncs.pfnGetLevelName();
+	if (!levelName || !levelName[0])
+		return;
+
+	std::string bspPath(levelName);
+	for (size_t i = 0; i < bspPath.size(); ++i)
+	{
+		if (bspPath[i] == '\\')
+			bspPath[i] = '/';
+	}
+	if (bspPath.find("maps/") == std::string::npos)
+		bspPath = std::string("maps/") + bspPath;
+	if (bspPath.size() < 4 || bspPath.substr(bspPath.size() - 4) != ".bsp")
+		bspPath += ".bsp";
+
+	if (g_SDHLTMapLoadAttempted && g_SDHLTLoadedMap == bspPath)
+		return;
+
+	if (g_SDHLTMapLoadAttempted && g_SDHLTLoadedMap != bspPath)
+		SDHLT_ClearModelLightmaps();
+
+	g_SDHLTLoadedMap = bspPath;
+	g_SDHLTMapLoadAttempted = true;
+
+	int fileLength = 0;
+	unsigned char* fileData = (unsigned char*)gEngfuncs.COM_LoadFile(bspPath.c_str(), 5, &fileLength);
+	if (!fileData || fileLength < 8)
+	{
+		if (fileData)
+			gEngfuncs.COM_FreeFile(fileData);
+		return;
+	}
+
+	const unsigned char* lumpData = NULL;
+	int lumpLength = 0;
+	const int scanStart = fileLength - 8;
+	const int scanEnd = (scanStart > 8 + 32 * 128) ? scanStart - (8 + 32 * 128) : 0;
+
+	for (int pos = scanStart; pos >= scanEnd; --pos)
+	{
+		if (memcmp(fileData + pos, "BSPX", 4) != 0)
+			continue;
+
+		const unsigned int numLumps = SDHLT_ReadLE32(fileData + pos + 4);
+		if (numLumps == 0 || numLumps > 128)
+			continue;
+		if ((unsigned long long)pos + 8ull + (unsigned long long)numLumps * 32ull != (unsigned long long)fileLength)
+			continue;
+
+		for (unsigned int i = 0; i < numLumps; ++i)
+		{
+			const unsigned char* entry = fileData + pos + 8 + i * 32;
+			if (strncmp((const char*)entry, "SDHLT_MDL_LIGHTING", 24) != 0)
+				continue;
+
+			const unsigned int fileOffset = SDHLT_ReadLE32(entry + 24);
+			const unsigned int dataLength = SDHLT_ReadLE32(entry + 28);
+			if (fileOffset > (unsigned int)fileLength ||
+				dataLength > (unsigned int)fileLength - fileOffset)
+				continue;
+
+			lumpData = fileData + fileOffset;
+			lumpLength = (int)dataLength;
+			break;
+		}
+		break;
+	}
+
+	if (lumpData && lumpLength >= 12 && memcmp(lumpData, "SDML", 4) == 0 &&
+		SDHLT_ReadLE32(lumpData + 4) == 1)
+	{
+		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
+		size_t cursor = 12;
+		const size_t headerBytes = 9u * 4u;
+
+		for (unsigned int record = 0; record < recordCount; ++record)
+		{
+			if (cursor > (size_t)lumpLength || headerBytes > (size_t)lumpLength - cursor)
+				break;
+
+			const unsigned char* recordHeader = lumpData + cursor;
+			const unsigned int instanceId = SDHLT_ReadLE32(recordHeader + 0);
+			const unsigned int modelId = SDHLT_ReadLE32(recordHeader + 4);
+			const unsigned int textureIndex = SDHLT_ReadLE32(recordHeader + 8);
+			const unsigned int width = SDHLT_ReadLE32(recordHeader + 12);
+			const unsigned int height = SDHLT_ReadLE32(recordHeader + 16);
+			const unsigned int uvChannel = SDHLT_ReadLE32(recordHeader + 20);
+			const unsigned int styleCount = SDHLT_ReadLE32(recordHeader + 24);
+			const unsigned int styleId = SDHLT_ReadLE32(recordHeader + 28);
+			const unsigned int rgbBytes = SDHLT_ReadLE32(recordHeader + 32);
+			cursor += headerBytes;
+
+			const unsigned long long expectedBytes = (unsigned long long)width * (unsigned long long)height * 3ull;
+			if (rgbBytes > (size_t)lumpLength - cursor)
+				break;
+
+			// SDML v1 currently carries one static style-0 layer and the
+			// original MDL ST coordinates (UV channel 1 in the BSPX record).
+			if (instanceId > 0 && instanceId <= 65535 &&
+				modelId == instanceId && textureIndex <= 4096 &&
+				width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
+				uvChannel == 1 && styleCount == 1 && styleId == 0 &&
+				expectedBytes == rgbBytes && expectedBytes <= 64ull * 1024ull * 1024ull)
+			{
+				GLuint texture = SDHLT_CreateRGBTexture((int)width, (int)height, lumpData + cursor);
+				if (texture)
+				{
+					const std::pair<int, int> key((int)instanceId, (int)textureIndex);
+					std::map<std::pair<int, int>, SDHLTModelLightmapTexture>::iterator previous =
+						g_SDHLTModelLightmaps.find(key);
+					if (previous != g_SDHLTModelLightmaps.end() && previous->second.texture)
+						glDeleteTextures(1, &previous->second.texture);
+
+					SDHLTModelLightmapTexture item;
+					item.texture = texture;
+					item.width = (int)width;
+					item.height = (int)height;
+					g_SDHLTModelLightmaps[key] = item;
+				}
+			}
+			cursor += rgbBytes;
+		}
+	}
+
+	gEngfuncs.COM_FreeFile(fileData);
+	SDHLT_EnsureWhiteTexture();
+}
 #endif
 
 extern cvar_t* cl_righthand;
@@ -1823,6 +2034,97 @@ StudioRenderFinal_Hardware
 
 ====================
 */
+void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int rendermode)
+{
+#if OPENGL_AVAILABLE
+	if (!m_pCurrentEntity || !m_pStudioHeader || !m_pRenderModel ||
+		!m_pRenderModel->cache.data || rendermode != kRenderNormal ||
+		IEngineStudio.GetForceFaceFlags() != 0 ||
+		((unsigned int)m_pCurrentEntity->curstate.iuser1 & SDHLT_MODEL_LIGHTMAP_TAG_MASK) != SDHLT_MODEL_LIGHTMAP_TAG)
+		return;
+
+	if (m_pStudioHeader->textureindex <= 0 || m_pStudioHeader->numtextures <= 0 ||
+		m_pStudioHeader->numtextures > MAXSTUDIOSKINS)
+		return;
+
+	SDHLT_LoadModelLightmaps();
+	if (g_SDHLTModelLightmaps.empty() || !g_iSDHLTWhiteTex)
+		return;
+
+	const int instanceId = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
+	studiohdr_t* pHdr = (studiohdr_t*)m_pStudioHeader;
+	mstudiotexture_t* pTexture =
+		(mstudiotexture_t*)((byte*)m_pRenderModel->cache.data + pHdr->textureindex);
+
+	std::vector<int> originalTextureIndices;
+	originalTextureIndices.resize(pHdr->numtextures);
+	bool hasLightmap = false;
+
+	for (int i = 0; i < pHdr->numtextures; ++i)
+	{
+		originalTextureIndices[i] = pTexture[i].index;
+		pTexture[i].index = (int)g_iSDHLTWhiteTex;
+
+		// Keep view-dependent, transparent and explicitly fullbright materials
+		// unchanged in this first runtime pass.
+		if (pTexture[i].flags & (STUDIO_NF_CHROME | STUDIO_NF_ALPHA |
+			STUDIO_NF_TRANSPARENT | STUDIO_NF_ADDITIVE | STUDIO_NF_FULLBRIGHT))
+			continue;
+
+		std::map<std::pair<int, int>, SDHLTModelLightmapTexture>::const_iterator found =
+			g_SDHLTModelLightmaps.find(std::make_pair(instanceId, i));
+		if (found != g_SDHLTModelLightmaps.end())
+		{
+			pTexture[i].index = (int)found->second.texture;
+			hasLightmap = true;
+		}
+	}
+
+	if (!hasLightmap)
+	{
+		for (int i = 0; i < pHdr->numtextures; ++i)
+			pTexture[i].index = originalTextureIndices[i];
+		return;
+	}
+
+	GLboolean blendWasEnabled = glIsEnabled(GL_BLEND);
+	GLboolean oldDepthMask = GL_TRUE;
+	GLint oldBlendSrc = GL_ONE;
+	GLint oldBlendDst = GL_ZERO;
+	GLint oldDepthFunc = GL_LEQUAL;
+	GLint oldTextureEnv = GL_MODULATE;
+
+	glGetBooleanv(GL_DEPTH_WRITEMASK, &oldDepthMask);
+	glGetIntegerv(GL_BLEND_SRC, &oldBlendSrc);
+	glGetIntegerv(GL_BLEND_DST, &oldBlendDst);
+	glGetIntegerv(GL_DEPTH_FUNC, &oldDepthFunc);
+	glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &oldTextureEnv);
+
+	// Multiply the already-rendered MDL albedo (and its existing entity
+	// lighting) by the independent RGB lightmap. GL_REPLACE prevents the
+	// renderer's vertex-light colour from being multiplied a second time.
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_DST_COLOR, GL_ZERO);
+	glDepthMask(GL_FALSE);
+	glDepthFunc(GL_EQUAL);
+
+	IEngineStudio.StudioSetupModel(bodyPart, (void**)&m_pBodyPart, (void**)&m_pSubModel);
+	IEngineStudio.GL_SetRenderMode(rendermode);
+	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	IEngineStudio.StudioDrawPoints();
+
+	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, oldTextureEnv);
+	glDepthFunc(oldDepthFunc);
+	glDepthMask(oldDepthMask);
+	glBlendFunc(oldBlendSrc, oldBlendDst);
+	if (!blendWasEnabled)
+		glDisable(GL_BLEND);
+
+	for (int i = 0; i < pHdr->numtextures; ++i)
+		pTexture[i].index = originalTextureIndices[i];
+#endif
+}
+
 void CStudioModelRenderer::StudioRenderFinal_Hardware()
 {
 	int i;
@@ -1853,6 +2155,7 @@ void CStudioModelRenderer::StudioRenderFinal_Hardware()
 
 			IEngineStudio.GL_SetRenderMode(rendermode);
 			IEngineStudio.StudioDrawPoints();
+			StudioRenderLightmapOverlay(i, rendermode);
 			IEngineStudio.GL_StudioDrawShadow();
 
 			if (m_reinforceNoneCulling)
