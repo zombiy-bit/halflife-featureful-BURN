@@ -89,6 +89,8 @@ static void SDHLT_ClearModelLightmapState()
 {
 	g_SDHLTModelLightmapRecords.clear();
 	g_SDHLTModelLightmapAssets.clear();
+	g_SDHLTLoggedEntities.clear();
+	g_SDHLTLoggedOverlays.clear();
 }
 
 static bool SDHLT_GetCurrentMapPaths(std::string& bspPath, std::string& mapName)
