@@ -19,6 +19,8 @@
 //
 
 #include "windows_lean.h"
+#include "const.h"
+#include "render_api.h"
 #include "gl_dynamic.h"
 
 #include "hud.h"
@@ -56,6 +58,10 @@
 #include "parsetext.h"
 
 IParticleMan *g_pParticleMan = NULL;
+
+// Xash3D FWGS render API used to create/free engine-owned baked texture objects.
+render_api_t *g_SDHLTRenderAPI = NULL;
+extern void SDHLT_ReloadLightmaps_f(void);
 
 void CL_LoadParticleMan();
 void CL_UnloadParticleMan();
@@ -826,6 +832,7 @@ void DLLEXPORT HUD_Init()
 	InitInput();
 	ParseDefaultShortcuts(g_DefaultCmdKeys, "default_keys.cfg");
 	gHUD.Init();
+	gEngfuncs.pfnAddCommand("sdhlt_reload_lightmaps", SDHLT_ReloadLightmaps_f);
 #if USE_VGUI
 	Scheme_Init();
 #endif
@@ -1054,7 +1061,22 @@ static bool isSomeXash = false;
 extern "C" int DLLEXPORT HUD_GetRenderInterface( int version, void *renderfuncs, void *callback )
 {
 	isSomeXash = true;
-	return 0;
+	if (version != CL_RENDER_INTERFACE_VERSION || !renderfuncs || !callback)
+		return 0;
+
+	g_SDHLTRenderAPI = (render_api_t *)renderfuncs;
+	if (!g_SDHLTRenderAPI->GL_CreateTexture || !g_SDHLTRenderAPI->GL_FreeTexture)
+	{
+		g_SDHLTRenderAPI = NULL;
+		return 0;
+	}
+
+	// This client uses the engine renderer. It only requests texture tools;
+	// leave all render callbacks unset while acknowledging the API version.
+	render_interface_t *callbacks = (render_interface_t *)callback;
+	memset(callbacks, 0, sizeof(*callbacks));
+	callbacks->version = CL_RENDER_INTERFACE_VERSION;
+	return 1;
 }
 
 bool IsAnyXash()
