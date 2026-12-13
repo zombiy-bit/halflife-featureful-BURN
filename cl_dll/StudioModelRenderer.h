@@ -6,6 +6,7 @@
 //=============================================================================
 
 #pragma once
+#include <vector>
 #if !defined ( STUDIOMODELRENDERER_H )
 #define STUDIOMODELRENDERER_H
 
@@ -94,6 +95,9 @@ public:
 	virtual void StudioRenderFinal_Hardware();
 	// Draw the SDHLT BSPX lightmap pass for one studio body part (OpenGL only).
 	void StudioRenderLightmapOverlay(int bodyPart, int rendermode);
+	// SDML v2 replaces the original diffuse texture temporarily and draws geometry once.
+	bool StudioApplyBSPXBakedTextures(std::vector<int>& originalIndices);
+	void StudioRestoreBSPXBakedTextures(const std::vector<int>& originalIndices);
 
 	// Player specific data
 	// Determine pitch and blending amounts for players
