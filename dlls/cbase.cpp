@@ -274,6 +274,17 @@ void DispatchKeyValue( edict_t *pentKeyvalue, KeyValueData *pkvd )
 	if( !pkvd || !pentKeyvalue )
 		return;
 
+	// This compiler-generated field must be handled before entity-specific
+	// KeyValue overrides: env_static and custom map entities do not all route
+	// unknown keys through CBaseEntity::KeyValue.
+	if (FStrEq(pkvd->szKeyName, "sdhlt_mdl_lightmap"))
+	{
+		VARS(pentKeyvalue)->iuser1 =
+			(int)(0x53440000u | ((unsigned int)atoi(pkvd->szValue) & 0xFFFFu));
+		pkvd->fHandled = true;
+		return;
+	}
+
 	// Get the actualy entity object
 	CBaseEntity *pEntity = (CBaseEntity *)GET_PRIVATE( pentKeyvalue );
 	if (pEntity && pkvd->szClassName)
