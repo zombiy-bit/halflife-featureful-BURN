@@ -254,7 +254,7 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
 		size_t v2Cursor = 12;
 		const size_t v2HeaderBytes = 16u * 4u;
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v2 declares %u embedded texture records\\n", recordCount);
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v2 declares %u embedded texture records\n", recordCount);
 		if (recordCount <= 131072)
 		{
 			for (unsigned int record = 0; record < recordCount; ++record)
@@ -292,7 +292,7 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 					payloadBytes <= (unsigned long long)((size_t)lumpLength - v2Cursor);
 				if (!valid)
 				{
-					gEngfuncs.Con_DPrintf("SDHLT lightmaps: rejected SDML v2 record %u for instance %u\\n", record, instanceId);
+					gEngfuncs.Con_DPrintf("SDHLT lightmaps: rejected SDML v2 record %u for instance %u\n", record, instanceId);
 					if (payloadBytes <= (unsigned long long)((size_t)lumpLength - v2Cursor))
 						v2Cursor += (size_t)payloadBytes;
 					else break;
@@ -310,8 +310,8 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 				++v2ValidRecords;
 			}
 		}
-		else gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v2 record count %u exceeds safety limit\\n",recordCount);
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: accepted %u embedded v2 record(s) for %u instances\\n",
+		else gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v2 record count %u exceeds safety limit\n",recordCount);
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: accepted %u embedded v2 record(s) for %u instances\n",
 			v2ValidRecords,(unsigned int)g_SDHLTModelLightmapV2Records.size());
 	}
 	unsigned int validRecords = 0;
@@ -539,7 +539,7 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
 		}
 	}
 	if(g_SDHLTBakedTextureIndices[instanceId].empty()) return false;
-	gEngfuncs.Con_DPrintf("SDHLT lightmaps: created %u embedded baked texture(s) for instance %d\\n",
+	gEngfuncs.Con_DPrintf("SDHLT lightmaps: created %u embedded baked texture(s) for instance %d\n",
 		(unsigned int)g_SDHLTBakedTextureIndices[instanceId].size(),instanceId);
 	return true;
 }
@@ -552,12 +552,19 @@ void SDHLT_ReloadLightmaps_f(void)
 	g_SDHLTMapName.clear();
 	g_SDHLTMapLoadAttempted=false;
 	g_SDHLTMapLastAttemptFrame=-100000;
-	gEngfuncs.Con_Printf("SDHLT lightmaps: cache cleared; BSPX will be reloaded on the next model draw\\n");
+	gEngfuncs.Con_Printf("SDHLT lightmaps: cache cleared; BSPX will be reloaded on the next model draw\n");
 #else
-	gEngfuncs.Con_Printf("SDHLT lightmaps: OpenGL renderer is unavailable\\n");
+	gEngfuncs.Con_Printf("SDHLT lightmaps: OpenGL renderer is unavailable\n");
 #endif
 }
 
+#endif
+
+#if !OPENGL_AVAILABLE
+void SDHLT_ReloadLightmaps_f(void)
+{
+	gEngfuncs.Con_Printf("SDHLT lightmaps: this build has no OpenGL renderer\\n");
+}
 #endif
 
 extern cvar_t* cl_righthand;
@@ -2442,7 +2449,6 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 
 	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
 	const int instanceId = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
-	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
 	if (g_SDHLTModelLightmapV2Records.find(instanceId) != g_SDHLTModelLightmapV2Records.end())
 		return; // v2 uses one baked replacement texture in the original geometry pass.
 	gEngfuncs.Con_DPrintf("SDHLT lightmaps: tagged entity %d resolves to instance %d\n",
