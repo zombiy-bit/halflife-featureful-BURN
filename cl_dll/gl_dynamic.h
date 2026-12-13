@@ -40,6 +40,16 @@ typedef void (APIENTRY *GLAPI_glTexImage2D)(GLenum target, GLint level,
 										   GLint border, GLenum format, GLenum type,
 										   const GLvoid *pixels);
 typedef void (APIENTRY *GLAPI_glTexParameteri)(GLenum target, GLenum pname, GLint param);
+typedef void (APIENTRY *GLAPI_glTexSubImage2D)(GLenum target, GLint level, GLint xoffset, GLint yoffset,
+                                               GLsizei width, GLsizei height, GLenum format, GLenum type,
+                                               const GLvoid *pixels);
+typedef void (APIENTRY *GLAPI_glDeleteTextures)(GLsizei n, const GLuint *textures);
+typedef void (APIENTRY *GLAPI_glBlendFunc)(GLenum sfactor, GLenum dfactor);
+typedef void (APIENTRY *GLAPI_glEnable)(GLenum cap);
+typedef void (APIENTRY *GLAPI_glDisable)(GLenum cap);
+typedef void (APIENTRY *GLAPI_glDepthMask)(GLboolean flag);
+typedef GLboolean (APIENTRY *GLAPI_glIsEnabled)(GLenum cap);
+typedef void (APIENTRY *GLAPI_glGetIntegerv)(GLenum pname, GLint *params);
 
 // For fog
 extern GLAPI_glFogi GL_glFogi;
@@ -50,6 +60,14 @@ extern GLAPI_glGenTextures GL_glGenTextures;
 extern GLAPI_glBindTexture GL_glBindTexture;
 extern GLAPI_glTexImage2D GL_glTexImage2D;
 extern GLAPI_glTexParameteri GL_glTexParameteri;
+extern GLAPI_glTexSubImage2D GL_glTexSubImage2D;
+extern GLAPI_glDeleteTextures GL_glDeleteTextures;
+extern GLAPI_glBlendFunc GL_glBlendFunc;
+extern GLAPI_glEnable GL_glEnable;
+extern GLAPI_glDisable GL_glDisable;
+extern GLAPI_glDepthMask GL_glDepthMask;
+extern GLAPI_glIsEnabled GL_glIsEnabled;
+extern GLAPI_glGetIntegerv GL_glGetIntegerv;
 
 #endif
 
