@@ -506,13 +506,15 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
 	std::map<int, std::map<int, SDHLTModelLightmapV2Record> >::const_iterator records =
 		g_SDHLTModelLightmapV2Records.find(instanceId);
 	if (records == g_SDHLTModelLightmapV2Records.end()) return false;
-	if (!g_SDHLTBakedTextureIndices[instanceId].empty()) return true;
+	if (g_SDHLTBakedTextureIndices[instanceId].size() >= records->second.size()) return true;
 
 	mstudiotexture_t* sourceTextures = (mstudiotexture_t*)((byte*)sourceHeader+sourceHeader->textureindex);
 	for (std::map<int, SDHLTModelLightmapV2Record>::const_iterator rec=records->second.begin();rec!=records->second.end();++rec)
 	{
 		const int ti=rec->first;
 		const SDHLTModelLightmapV2Record& data=rec->second;
+		if (g_SDHLTBakedTextureIndices[instanceId].find(ti) != g_SDHLTBakedTextureIndices[instanceId].end())
+			continue;
 		if(ti<0||ti>=sourceHeader->numtextures||sourceTextures[ti].width!=(int)data.textureWidth||
 			sourceTextures[ti].height!=(int)data.textureHeight) continue;
 		const size_t pixels=(size_t)data.textureWidth*data.textureHeight;
