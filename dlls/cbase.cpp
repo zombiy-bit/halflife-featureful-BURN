@@ -274,14 +274,28 @@ void DispatchKeyValue( edict_t *pentKeyvalue, KeyValueData *pkvd )
 	if( !pkvd || !pentKeyvalue )
 		return;
 
-	// This compiler-generated field must be handled before entity-specific
-	// KeyValue overrides: env_static and custom map entities do not all route
-	// unknown keys through CBaseEntity::KeyValue.
+	// Compiler-generated per-instance studio lightmap identifier. Preserve
+	// it in entvars for network transmission, and also route it through the
+	// env_model_shadow class so it can re-apply the identifier after Spawn's
+	// SET_MODEL call.
 	if (FStrEq(pkvd->szKeyName, "sdhlt_mdl_lightmap"))
 	{
-		VARS(pentKeyvalue)->iuser1 =
-			(int)(0x53440000u | ((unsigned int)atoi(pkvd->szValue) & 0xFFFFu));
+		const int lightmapId = atoi(pkvd->szValue);
+		const int taggedId = (lightmapId > 0 && lightmapId <= 65535) ?
+			(int)(0x53440000u | (unsigned int)lightmapId) : 0;
+		VARS(pentKeyvalue)->iuser1 = taggedId;
+
+		CBaseEntity *pEntity = (CBaseEntity *)GET_PRIVATE(pentKeyvalue);
+		if (pEntity && pkvd->szClassName &&
+			!strcmp(pkvd->szClassName, "env_model_shadow"))
+		{
+			pEntity->KeyValue(pkvd);
+		}
+
 		pkvd->fHandled = true;
+		ALERT(at_console, "SDHLT lightmaps: DispatchKeyValue class '%s', id %d, iuser1 0x%08x\\n",
+			pkvd->szClassName ? pkvd->szClassName : "<unknown>",
+			lightmapId, (unsigned int)VARS(pentKeyvalue)->iuser1);
 		return;
 	}
 
