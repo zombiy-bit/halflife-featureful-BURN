@@ -73,11 +73,25 @@ struct SDHLTModelLightmapV3Layer
 	unsigned int encoding;
 	std::vector<unsigned char> palette, indices, mask;
 };
+struct SDHLTModelLightmapV3UVEntry
+{
+	unsigned int offset;
+	unsigned short u, v;
+};
 struct SDHLTModelLightmapV3Record
 {
 	unsigned int textureWidth, textureHeight, sampleWidth, sampleHeight, recordFlags;
+	unsigned int sourceTextureWidth, sourceTextureHeight, uvFormat, albedoEncoding;
+	bool hasAtlasAlbedo;
+	std::vector<unsigned char> albedoPalette, albedoIndices;
 	std::vector<unsigned char> alphaMask;
+	std::vector<SDHLTModelLightmapV3UVEntry> uvMap;
 	std::map<unsigned int, SDHLTModelLightmapV3Layer> layers;
+	SDHLTModelLightmapV3Record()
+		: textureWidth(0), textureHeight(0), sampleWidth(0), sampleHeight(0), recordFlags(0),
+		  sourceTextureWidth(0), sourceTextureHeight(0), uvFormat(0), albedoEncoding(0), hasAtlasAlbedo(false)
+	{
+	}
 };
 struct SDHLTModelLightmapV3PreparedLayer
 {
@@ -90,6 +104,9 @@ struct SDHLTModelLightmapV3PreparedTexture
 };
 static std::map<int, std::map<int, SDHLTModelLightmapV2Record> > g_SDHLTModelLightmapV2Records;
 static std::map<int, std::map<int, SDHLTModelLightmapV3Record> > g_SDHLTModelLightmapV3Records;
+static std::map<int, std::map<int, SDHLTModelLightmapV3Record> > g_SDHLTModelLightmapV4Records;
+static std::map<int, std::map<int, int> > g_SDHLTAlbedoAtlasIndices;
+static int g_SDHLTLastPrepareFrame = -100000;
 static std::map<int, std::map<int, SDHLTModelLightmapV3PreparedTexture> > g_SDHLTPreparedStyleTextures;
 static std::map<int, std::map<int, std::vector<int> > > g_SDHLTLastStyleValues;
 static std::map<int, std::map<int, int> > g_SDHLTBakedTextureIndices;
@@ -252,6 +269,9 @@ static void SDHLT_ClearModelLightmapState()
 	g_SDHLTBakedTextureIndices.clear();
 	g_SDHLTModelLightmapV2Records.clear();
 	g_SDHLTModelLightmapV3Records.clear();
+	g_SDHLTModelLightmapV4Records.clear();
+	g_SDHLTAlbedoAtlasIndices.clear();
+	g_SDHLTLastPrepareFrame = -100000;
 	g_SDHLTPreparedStyleTextures.clear();
 	g_SDHLTLastStyleValues.clear();
 	g_SDHLTModelLightmapRecords.clear();
@@ -395,7 +415,179 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 	unsigned int v3ValidRecords = 0;
 	unsigned int formatVersion = (lumpData && lumpLength >= 8 && memcmp(lumpData, "SDML", 4) == 0)
 		? SDHLT_ReadLE32(lumpData + 4) : 0;
-	if (formatVersion == 3)
+	if (formatVersion == 4)
+	{
+		unsigned int v4ValidRecords = 0;
+		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
+		size_t v4Cursor = 12;
+		const size_t headerBytes = 18u * 4u;
+		unsigned long long acceptedPayloadBytes = 0;
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v4 declares %u atlas/material records\\n", recordCount);
+		if (recordCount <= 131072)
+		{
+			for (unsigned int record = 0; record < recordCount; ++record)
+			{
+				if (v4Cursor > (size_t)lumpLength || headerBytes > (size_t)lumpLength - v4Cursor)
+					break;
+				const unsigned char* h = lumpData + v4Cursor;
+				const unsigned int instanceId = SDHLT_ReadLE32(h + 0);
+				const unsigned int modelId = SDHLT_ReadLE32(h + 4);
+				const unsigned int textureIndex = SDHLT_ReadLE32(h + 8);
+				const unsigned int sourceWidth = SDHLT_ReadLE32(h + 12);
+				const unsigned int sourceHeight = SDHLT_ReadLE32(h + 16);
+				const unsigned int atlasWidth = SDHLT_ReadLE32(h + 20);
+				const unsigned int atlasHeight = SDHLT_ReadLE32(h + 24);
+				const unsigned int sw = SDHLT_ReadLE32(h + 28);
+				const unsigned int sh = SDHLT_ReadLE32(h + 32);
+				const unsigned int uvChannel = SDHLT_ReadLE32(h + 36);
+				const unsigned int styleCount = SDHLT_ReadLE32(h + 40);
+				const unsigned int styleSentinel = SDHLT_ReadLE32(h + 44);
+				const unsigned int rflags = SDHLT_ReadLE32(h + 48);
+				const unsigned int uvFormat = SDHLT_ReadLE32(h + 52);
+				const unsigned int uvMapCount = SDHLT_ReadLE32(h + 56);
+				const unsigned int alphaBytes = SDHLT_ReadLE32(h + 60);
+				const unsigned int albedoEncoding = SDHLT_ReadLE32(h + 64);
+				const unsigned int albedoStreamBytes = SDHLT_ReadLE32(h + 68);
+				v4Cursor += headerBytes;
+
+				const unsigned long long fullPixels = (unsigned long long)atlasWidth * atlasHeight;
+				const unsigned long long samplePixels = (unsigned long long)sw * sh;
+				const unsigned int expectedAlpha = (rflags & 1u) ? (unsigned int)((fullPixels + 7ull) / 8ull) : 0u;
+				const unsigned long long fixedPayload = 768ull + albedoStreamBytes;
+				const bool headerValid = instanceId > 0 && instanceId <= 65535 && modelId == instanceId &&
+					textureIndex < MAXSTUDIOSKINS && sourceWidth > 0 && sourceHeight > 0 &&
+					sourceWidth <= 8192 && sourceHeight <= 8192 && atlasWidth > 0 && atlasHeight > 0 &&
+					atlasWidth <= 8192 && atlasHeight <= 8192 && sw > 0 && sh > 0 &&
+					sw <= 8192 && sh <= 8192 && uvChannel == 2 && styleCount > 0 &&
+					styleCount <= 64 && styleSentinel == 0xFFFFFFFFu && (rflags & ~1u) == 0 &&
+					uvFormat <= 1 && uvMapCount > 0 && uvMapCount <= 196605u &&
+					alphaBytes == expectedAlpha && albedoEncoding <= 1 &&
+					fullPixels <= 64ull * 1024ull * 1024ull &&
+					samplePixels <= 64ull * 1024ull * 1024ull &&
+					albedoStreamBytes > 0 && albedoStreamBytes <= fullPixels &&
+					(albedoEncoding != 0 || albedoStreamBytes == fullPixels) &&
+					fixedPayload <= (unsigned long long)((size_t)lumpLength - v4Cursor);
+				if (!headerValid)
+				{
+					gEngfuncs.Con_DPrintf("SDHLT lightmaps: rejected SDML v4 header %u (instance %u, material %u)\\n",
+						record, instanceId, textureIndex);
+					break;
+				}
+
+				SDHLTModelLightmapV3Record item;
+				item.textureWidth = atlasWidth;
+				item.textureHeight = atlasHeight;
+				item.sampleWidth = sw;
+				item.sampleHeight = sh;
+				item.recordFlags = rflags;
+				item.sourceTextureWidth = sourceWidth;
+				item.sourceTextureHeight = sourceHeight;
+				item.uvFormat = uvFormat;
+				item.albedoEncoding = albedoEncoding;
+				item.hasAtlasAlbedo = true;
+				item.albedoPalette.assign(lumpData + v4Cursor, lumpData + v4Cursor + 768u);
+				v4Cursor += 768u;
+				item.albedoIndices.assign(lumpData + v4Cursor, lumpData + v4Cursor + albedoStreamBytes);
+				v4Cursor += albedoStreamBytes;
+				unsigned long long recordPayloadBytes = fixedPayload;
+				bool recordValid = true;
+				bool hasStyleZero = false;
+
+				for (unsigned int layerIndex = 0; layerIndex < styleCount; ++layerIndex)
+				{
+					if (v4Cursor > (size_t)lumpLength || 16u > (size_t)lumpLength - v4Cursor)
+					{
+						recordValid = false;
+						break;
+					}
+					const unsigned int styleId = SDHLT_ReadLE32(lumpData + v4Cursor + 0);
+					const unsigned int streamBytes = SDHLT_ReadLE32(lumpData + v4Cursor + 4);
+					const unsigned int encoding = SDHLT_ReadLE32(lumpData + v4Cursor + 8);
+					const unsigned int maskBytes = SDHLT_ReadLE32(lumpData + v4Cursor + 12);
+					v4Cursor += 16;
+					const unsigned int expectedMaskBytes = (unsigned int)((samplePixels + 7ull) / 8ull);
+					const unsigned long long layerPayloadBytes = 768ull + streamBytes + maskBytes;
+					const bool layerValid = styleId < 64 && item.layers.find(styleId) == item.layers.end() &&
+						encoding <= 1 && maskBytes == expectedMaskBytes && streamBytes > 0 &&
+						streamBytes <= samplePixels && (encoding != 0 || streamBytes == samplePixels) &&
+						layerPayloadBytes <= (unsigned long long)((size_t)lumpLength - v4Cursor);
+					if (!layerValid)
+					{
+						recordValid = false;
+						break;
+					}
+					SDHLTModelLightmapV3Layer layer;
+					layer.encoding = encoding;
+					layer.palette.assign(lumpData + v4Cursor, lumpData + v4Cursor + 768u);
+					v4Cursor += 768u;
+					layer.indices.assign(lumpData + v4Cursor, lumpData + v4Cursor + streamBytes);
+					v4Cursor += streamBytes;
+					layer.mask.assign(lumpData + v4Cursor, lumpData + v4Cursor + maskBytes);
+					v4Cursor += maskBytes;
+					item.layers[styleId] = layer;
+					recordPayloadBytes += 16ull + layerPayloadBytes;
+					if (styleId == 0) hasStyleZero = true;
+				}
+
+				if (!recordValid || !hasStyleZero || alphaBytes > (size_t)lumpLength - v4Cursor)
+				{
+					gEngfuncs.Con_DPrintf("SDHLT lightmaps: rejected incomplete SDML v4 style data for instance %u material %u\\n",
+						instanceId, textureIndex);
+					break;
+				}
+				if (alphaBytes)
+				{
+					item.alphaMask.assign(lumpData + v4Cursor, lumpData + v4Cursor + alphaBytes);
+					v4Cursor += alphaBytes;
+				}
+				recordPayloadBytes += alphaBytes;
+				const unsigned long long uvBytes = (unsigned long long)uvMapCount * 8ull;
+				if (uvBytes > (unsigned long long)((size_t)lumpLength - v4Cursor))
+				{
+					gEngfuncs.Con_DPrintf("SDHLT lightmaps: truncated SDML v4 UV remap for instance %u material %u\\n",
+						instanceId, textureIndex);
+					break;
+				}
+				std::set<unsigned int> seenOffsets;
+				for (unsigned int uvIndex = 0; uvIndex < uvMapCount; ++uvIndex)
+				{
+					const unsigned int offset = SDHLT_ReadLE32(lumpData + v4Cursor);
+					const unsigned short u = (unsigned short)(lumpData[v4Cursor + 4] | (lumpData[v4Cursor + 5] << 8));
+					const unsigned short v = (unsigned short)(lumpData[v4Cursor + 6] | (lumpData[v4Cursor + 7] << 8));
+					v4Cursor += 8;
+					if (offset == 0 || offset > 64u * 1024u * 1024u || !seenOffsets.insert(offset).second)
+					{
+						recordValid = false;
+						break;
+					}
+					SDHLTModelLightmapV3UVEntry uv;
+					uv.offset = offset;
+					uv.u = u;
+					uv.v = v;
+					item.uvMap.push_back(uv);
+				}
+				if (!recordValid || item.uvMap.size() != uvMapCount)
+				{
+					gEngfuncs.Con_DPrintf("SDHLT lightmaps: rejected duplicate/invalid UV remap in SDML v4 record %u\\n", record);
+					break;
+				}
+				recordPayloadBytes += uvBytes;
+				if (recordPayloadBytes > SDHLT_MAX_BSPX_PAYLOAD_BYTES - acceptedPayloadBytes)
+				{
+					gEngfuncs.Con_Printf("SDHLT lightmaps: SDML v4 payload exceeds the 256 MiB safety budget; remaining records skipped\\n");
+					break;
+				}
+				acceptedPayloadBytes += recordPayloadBytes;
+				g_SDHLTModelLightmapV4Records[(int)instanceId][(int)textureIndex] = item;
+				++v4ValidRecords;
+			}
+		}
+		else
+			gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v4 record count %u exceeds safety limit\\n", recordCount);
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: accepted %u SDML v4 atlas record(s) for %u instances\\n",
+			v4ValidRecords, (unsigned int)g_SDHLTModelLightmapV4Records.size());
+	}
+	else if (formatVersion == 3)
 	{
 		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
 		size_t cursor = 12;
