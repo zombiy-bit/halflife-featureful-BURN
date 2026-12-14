@@ -93,9 +93,7 @@ public:
 	// GL&D3D vs. Software renderer finishing functions
 	virtual void StudioRenderFinal_Software();
 	virtual void StudioRenderFinal_Hardware();
-	// Draw the SDHLT BSPX lightmap pass for one studio body part (OpenGL only).
-	void StudioRenderLightmapOverlay(int bodyPart, int rendermode);
-	// SDML v2 replaces the original diffuse texture temporarily and draws geometry once.
+	// SDML v4 temporarily swaps packed per-material atlas textures and per-corner UVs for one studio draw.
 	bool StudioApplyBSPXBakedTextures(std::vector<int>& originalIndices);
 	void StudioRestoreBSPXBakedTextures(const std::vector<int>& originalIndices);
 
