@@ -1385,7 +1385,7 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 
 			std::vector<unsigned char> blank(fullPixels * 4u, 0);
 			const bool hasAlpha = !data.alphaMask.empty() ||
-				(sourceTextures[ti].flags & STUDIO_NF_MASKED) != 0;
+				(sourceTextures[ti].flags & STUDIO_NF_TRANSPARENT) != 0;
 			texFlags_t flags = (texFlags_t)(TF_COLORMAP | TF_NOMIPMAP);
 			if (hasAlpha)
 				flags = (texFlags_t)(flags | TF_HAS_ALPHA);
