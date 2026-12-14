@@ -3610,36 +3610,95 @@ StudioRenderFinal_Hardware
 bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& originalIndices)
 {
 #if OPENGL_AVAILABLE
-	if(!m_pCurrentEntity||!SDHLT_IsTaggedEntity(m_pCurrentEntity)||!m_pStudioHeader||
-		!m_pRenderModel||!m_pRenderModel->cache.data||m_nTopColor||m_nBottomColor) return false;
-	const int id=(int)((unsigned int)m_pCurrentEntity->curstate.iuser1&0xFFFFu);
-	if (g_SDHLTModelLightmapV3Records.find(id) == g_SDHLTModelLightmapV3Records.end() &&
+	if (!m_pCurrentEntity || !SDHLT_IsTaggedEntity(m_pCurrentEntity) || !m_pStudioHeader ||
+		!m_pRenderModel || !m_pRenderModel->cache.data || m_nTopColor || m_nBottomColor)
+		return false;
+
+	const int id = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
+	if (g_SDHLTModelLightmapV4Records.find(id) == g_SDHLTModelLightmapV4Records.end() &&
+		g_SDHLTModelLightmapV3Records.find(id) == g_SDHLTModelLightmapV3Records.end() &&
 		g_SDHLTModelLightmapV2Records.find(id) == g_SDHLTModelLightmapV2Records.end())
 	{
 		SDHLT_LoadModelLightmapRecords(m_nFrameCount);
 	}
-	if (g_SDHLTModelLightmapV3Records.find(id) != g_SDHLTModelLightmapV3Records.end())
+
+	const bool hasV4 = g_SDHLTModelLightmapV4Records.find(id) != g_SDHLTModelLightmapV4Records.end();
+	const bool hasV3 = g_SDHLTModelLightmapV3Records.find(id) != g_SDHLTModelLightmapV3Records.end();
+	if (hasV4 || hasV3)
 	{
-		if (!SDHLT_CreateStyleBakedTextures(id, (studiohdr_t*)m_pStudioHeader, m_nFrameCount)) return false;
+		if (!SDHLT_CreateStyleBakedTextures(id, (studiohdr_t*)m_pStudioHeader, m_nFrameCount))
+			return false;
 	}
 	else
 	{
-		if (g_SDHLTModelLightmapV2Records.find(id) == g_SDHLTModelLightmapV2Records.end())
+		if (g_SDHLTModelLightmapV2Records.find(id) == g_SDHLTModelLightmapV2Records.end() ||
+			!SDHLT_CreateBakedTextures(id, (studiohdr_t*)m_pStudioHeader))
 			return false;
-		if (!SDHLT_CreateBakedTextures(id, (studiohdr_t*)m_pStudioHeader)) return false;
 	}
-	studiohdr_t* hdr=(studiohdr_t*)m_pStudioHeader;
-	mstudiotexture_t* tex=(mstudiotexture_t*)((byte*)m_pRenderModel->cache.data+hdr->textureindex);
-	originalIndices.assign(hdr->numtextures,0);
-	bool changed=false;
-	for(int i=0;i<hdr->numtextures;++i)
+
+	studiohdr_t* hdr = (studiohdr_t*)m_pStudioHeader;
+	unsigned char* modelData = (unsigned char*)m_pRenderModel->cache.data;
+	mstudiotexture_t* tex = (mstudiotexture_t*)(modelData + hdr->textureindex);
+	originalIndices.assign((size_t)hdr->numtextures * 3u, 0);
+	bool changed = false;
+
+	for (int i = 0; i < hdr->numtextures; ++i)
 	{
-		originalIndices[i]=tex[i].index;
-		std::map<int,int>::const_iterator it=g_SDHLTBakedTextureIndices[id].find(i);
-		if(it!=g_SDHLTBakedTextureIndices[id].end()){tex[i].index=it->second;changed=true;}
+		const size_t stateIndex = (size_t)i * 3u;
+		originalIndices[stateIndex + 0] = tex[i].index;
+		originalIndices[stateIndex + 1] = tex[i].width;
+		originalIndices[stateIndex + 2] = tex[i].height;
+		std::map<int, int>::const_iterator baked = g_SDHLTBakedTextureIndices[id].find(i);
+		if (baked == g_SDHLTBakedTextureIndices[id].end())
+			continue;
+
+		tex[i].index = baked->second;
+		if (hasV4)
+		{
+			std::map<int, SDHLTModelLightmapV3Record>::const_iterator record =
+				g_SDHLTModelLightmapV4Records[id].find(i);
+			if (record != g_SDHLTModelLightmapV4Records[id].end())
+			{
+				tex[i].width = (int)record->second.textureWidth;
+				tex[i].height = (int)record->second.textureHeight;
+			}
+		}
+		changed = true;
 	}
+
+	// Patch only the MDL command-vertex S/T pairs belonging to atlas materials.
+	// Each byte offset is restored after StudioDrawPoints(), retaining the
+	// engine's normal studio geometry submission and its single draw pass.
+	if (hasV4)
+	{
+		std::map<int, SDHLTModelLightmapV3Record>& records = g_SDHLTModelLightmapV4Records[id];
+		for (std::map<int, SDHLTModelLightmapV3Record>::const_iterator record = records.begin();
+			record != records.end(); ++record)
+		{
+			const int textureIndex = record->first;
+			if (g_SDHLTBakedTextureIndices[id].find(textureIndex) == g_SDHLTBakedTextureIndices[id].end())
+				continue;
+			for (size_t uvIndex = 0; uvIndex < record->second.uvMap.size(); ++uvIndex)
+			{
+				const SDHLTModelLightmapV3UVEntry& uv = record->second.uvMap[uvIndex];
+				if (uv.offset == 0 || uv.offset > (unsigned int)hdr->length ||
+					4u > (unsigned int)hdr->length - uv.offset)
+					continue;
+				unsigned int oldPacked = 0;
+				memcpy(&oldPacked, modelData + uv.offset, sizeof(oldPacked));
+				originalIndices.push_back((int)uv.offset);
+				originalIndices.push_back((int)oldPacked);
+				unsigned short packedUV[2];
+				packedUV[0] = uv.u;
+				packedUV[1] = uv.v;
+				memcpy(modelData + uv.offset, packedUV, sizeof(packedUV));
+				changed = true;
+			}
+		}
+	}
+
 	if (changed && g_SDHLTLoggedOverlays.insert(id).second)
-		gEngfuncs.Con_Printf("SDHLT lightmaps: using embedded BSPX baked textures for instance %d (single geometry pass)\n", id);
+		gEngfuncs.Con_Printf("SDHLT lightmaps: using SDML v4 atlas/albedo textures and independent UVs for instance %d (single geometry pass)\n", id);
 	return changed;
 #else
 	return false;
@@ -3649,11 +3708,34 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 void CStudioModelRenderer::StudioRestoreBSPXBakedTextures(const std::vector<int>& originalIndices)
 {
 #if OPENGL_AVAILABLE
-	if(!m_pRenderModel||!m_pRenderModel->cache.data||!m_pStudioHeader||
-		originalIndices.size()!=(size_t)m_pStudioHeader->numtextures) return;
-	studiohdr_t* hdr=(studiohdr_t*)m_pStudioHeader;
-	mstudiotexture_t* tex=(mstudiotexture_t*)((byte*)m_pRenderModel->cache.data+hdr->textureindex);
-	for(int i=0;i<hdr->numtextures;++i) tex[i].index=originalIndices[i];
+	if (!m_pRenderModel || !m_pRenderModel->cache.data || !m_pStudioHeader)
+		return;
+	studiohdr_t* hdr = (studiohdr_t*)m_pStudioHeader;
+	const size_t textureStateCount = (size_t)hdr->numtextures * 3u;
+	if (originalIndices.size() < textureStateCount)
+		return;
+
+	unsigned char* modelData = (unsigned char*)m_pRenderModel->cache.data;
+	mstudiotexture_t* tex = (mstudiotexture_t*)(modelData + hdr->textureindex);
+	for (int i = 0; i < hdr->numtextures; ++i)
+	{
+		const size_t stateIndex = (size_t)i * 3u;
+		tex[i].index = originalIndices[stateIndex + 0];
+		tex[i].width = originalIndices[stateIndex + 1];
+		tex[i].height = originalIndices[stateIndex + 2];
+	}
+
+	// The remaining values are offset/value pairs storing the original four
+	// bytes of each command-vertex S/T pair.
+	for (size_t i = textureStateCount; i + 1u < originalIndices.size(); i += 2u)
+	{
+		const unsigned int offset = (unsigned int)originalIndices[i];
+		const unsigned int packed = (unsigned int)originalIndices[i + 1u];
+		if (offset == 0 || offset > (unsigned int)hdr->length ||
+			4u > (unsigned int)hdr->length - offset)
+			continue;
+		memcpy(modelData + offset, &packed, sizeof(packed));
+	}
 #endif
 }
 
@@ -3711,9 +3793,10 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 
 	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
 	const int instanceId = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
-	if (g_SDHLTModelLightmapV3Records.find(instanceId) != g_SDHLTModelLightmapV3Records.end() ||
+	if (g_SDHLTModelLightmapV4Records.find(instanceId) != g_SDHLTModelLightmapV4Records.end() ||
+		g_SDHLTModelLightmapV3Records.find(instanceId) != g_SDHLTModelLightmapV3Records.end() ||
 		g_SDHLTModelLightmapV2Records.find(instanceId) != g_SDHLTModelLightmapV2Records.end())
-		return; // v2/v3 replace material textures in the original geometry pass.
+		return; // embedded atlas records are applied by the original studio geometry pass.
 	gEngfuncs.Con_DPrintf("SDHLT lightmaps: tagged entity %d resolves to instance %d\n",
 		entityIndex, instanceId);
 	std::map<int, std::set<int> >::const_iterator records =
