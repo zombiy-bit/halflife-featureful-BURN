@@ -10,6 +10,7 @@
 
 #include "windows_lean.h"
 #include "const.h"
+#include "cl_entity.h"
 #include "render_api.h"
 #include "gl_dynamic.h"
 
