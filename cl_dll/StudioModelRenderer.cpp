@@ -170,7 +170,6 @@ typedef void (APIENTRY *SDHLTGLEndFn)(void);
 typedef void (APIENTRY *SDHLTGLTexCoord2fFn)(GLfloat, GLfloat);
 typedef void (APIENTRY *SDHLTGLVertex2fFn)(GLfloat, GLfloat);
 typedef void (APIENTRY *SDHLTGLColorMaskFn)(GLboolean, GLboolean, GLboolean, GLboolean);
-typedef void (APIENTRY *SDHLTGLGenerateMipmapFn)(GLenum);
 
 struct SDHLTGLComposerAPI
 {
@@ -204,7 +203,6 @@ struct SDHLTGLComposerAPI
 	SDHLTGLTexCoord2fFn TexCoord2f;
 	SDHLTGLVertex2fFn Vertex2f;
 	SDHLTGLColorMaskFn ColorMask;
-	SDHLTGLGenerateMipmapFn GenerateMipmap;
 
 	SDHLTGLComposerAPI() { memset(this, 0, sizeof(*this)); }
 };
@@ -869,8 +867,6 @@ static bool SDHLT_LoadGPUComposerAPI()
 	SDHLT_GET_GL_PROC(TexCoord2f, SDHLTGLTexCoord2fFn, "glTexCoord2f");
 	SDHLT_GET_GL_PROC(Vertex2f, SDHLTGLVertex2fFn, "glVertex2f");
 	SDHLT_GET_GL_PROC(ColorMask, SDHLTGLColorMaskFn, "glColorMask");
-	SDHLT_GET_GL_PROC_ALT(GenerateMipmap, SDHLTGLGenerateMipmapFn,
-		"glGenerateMipmap", "glGenerateMipmapEXT");
 
 #undef SDHLT_GET_GL_PROC
 #undef SDHLT_GET_GL_PROC_ALT
@@ -1156,11 +1152,6 @@ static bool SDHLT_RenderGPUStyleComposite(
 			g_SDHLTGLComposer.Vertex2f(1.0f, 1.0f);
 			g_SDHLTGLComposer.End();
 
-			if (g_SDHLTGLComposer.GenerateMipmap)
-			{
-				g_SDHLTRenderAPI->GL_Bind(0, (unsigned int)outputTexture);
-				g_SDHLTGLComposer.GenerateMipmap(GL_TEXTURE_2D);
-			}
 			rendered = true;
 		}
 		else if (!g_SDHLTLoggedGPUComposerFailure)
@@ -1203,6 +1194,13 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 		sourceHeader->numtextures > MAXSTUDIOSKINS)
 		return false;
 
+	// Resolve GLSL/FBO support before allocating the per-style GPU textures.
+	if (!SDHLT_LoadGPUComposerAPI())
+		return false;
+	const int maxImageUnits = (int)g_SDHLTRenderAPI->RenderGetParm(PARM_MAX_IMAGE_UNITS, 0);
+	if (maxImageUnits <= 1)
+		return false;
+
 	std::map<int, std::map<int, SDHLTModelLightmapV3Record> >::const_iterator records =
 		g_SDHLTModelLightmapV3Records.find(instanceId);
 	if (records == g_SDHLTModelLightmapV3Records.end())
@@ -1220,6 +1218,16 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			sourceTextures[ti].height != (int)data.textureHeight ||
 			sourceTextures[ti].index <= 0)
 			continue;
+		if (data.layers.empty() || data.layers.size() + 1u > (unsigned int)maxImageUnits)
+		{
+			if (!g_SDHLTLoggedGPUComposerFailure)
+			{
+				g_SDHLTLoggedGPUComposerFailure = true;
+				gEngfuncs.Con_Printf("SDHLT lightmaps: material %d needs %u GPU texture units (available %d); GPU style composition skipped\n",
+					ti, (unsigned int)data.layers.size() + 1u, maxImageUnits);
+			}
+			continue;
+		}
 
 		const int sourceTexture = sourceTextures[ti].index;
 		const size_t fullPixels = (size_t)data.textureWidth * data.textureHeight;
@@ -1335,7 +1343,7 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 					instanceId, ti, (unsigned int)layerIt->first);
 				const int layerTexture = g_SDHLTRenderAPI->GL_CreateTexture(
 					layerName, (int)data.textureWidth, (int)data.textureHeight,
-					&layerPixels[0], TF_COLORMAP);
+					&layerPixels[0], (texFlags_t)(TF_COLORMAP | TF_NOMIPMAP));
 				if (layerTexture <= 0)
 				{
 					preparedValid = false;
@@ -1384,8 +1392,8 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			texFlags_t flags = TF_COLORMAP;
 			if (hasAlpha)
 				flags = (texFlags_t)(flags | TF_HAS_ALPHA);
-			if (!g_SDHLTGLComposer.GenerateMipmap)
-				flags = (texFlags_t)(flags | TF_NOMIPMAP);
+			// Live style changes are frequent. Avoid regenerating a full mip chain
+			// for every FBO update; all style/albedo textures use base-level filtering.
 
 			char outputName[256];
 			snprintf(outputName, sizeof(outputName), "*sdhl3_%04d_%02d", instanceId, ti);
