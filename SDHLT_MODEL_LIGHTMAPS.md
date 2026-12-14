@@ -1,28 +1,28 @@
 # SDHLT studio-model lightmaps (Xash3D FWGS OpenGL)
 
 The experimental client reads the compiler's `SDHLT_MDL_LIGHTING` BSPX lump.
-New compiler builds use SDML v2: the lump contains a precombined indexed
-texture (source diffuse multiplied by the baked lightmap), plus the separate
-reduced-resolution lightmap samples and their palette. No helper MDL files or
-lightmap entries in `maps/<map>.res` are required for v2 maps.
+New compiler builds use SDML v3: each MDL material texture is stored as its own record, and each record carries one indexed RGB lightmap plane per active baked lightstyle. The original MDL diffuse texture remains the albedo; the client combines the albedo with the live style-weighted light layers and uploads/updates an engine-owned texture.
 
-The client uses Xash3D FWGS render API v37 (`GL_CreateTexture` /
-`GL_FreeTexture`) to create engine-owned textures from the BSPX data. During
-the original studio draw it temporarily swaps the matching
-`mstudiotexture_t::index`, calls `StudioDrawPoints()` once, and restores the
-original model texture indices. This avoids a second geometry pass. It is a
-single-pass precombined-texture path, not two-unit GPU multitexturing; the
-independent lightmap layer remains in BSPX for a future runtime lightstyle
-implementation.
+## SDML versions
+
+- **v1**: legacy helper-MDL overlay path. Retained temporarily for compatibility only.
+- **v2**: one precombined indexed diffuse-times-lightmap texture plus a separate reduced lightmap. Static style 0 only.
+- **v3**: separate indexed RGB light layers keyed by GoldSrc/Xash lightstyle IDs, with a coverage mask per layer and an optional transparency mask. No precombined baked image is needed in BSPX because the source MDL provides the diffuse albedo.
+
+The v3 record is per source MDL texture index. This is intentional: an MDL may contain many separate BMP materials, and every texture is baked independently. The current v3 format still uses the source MDL ST UV channel; it does not yet solve overlapping/mirrored UV islands.
+
+## Live lightstyles
+
+The client reads current style intensities through Xash3D FWGS render API v37:
+- `RenderGetParm(PARM_LIGHTSTYLEVALUE, styleId)` provides the current fixed-point intensity (256 is the normal/default scale).
+- When any referenced style intensity changes, the client recomposes that texture and calls `GL_CreateTexture` with `TF_UPDATE` to replace the existing engine texture data.
+- The model is still drawn through the original studio geometry path once. The client temporarily swaps the material's `mstudiotexture_t::index`, calls `StudioDrawPoints()`, then restores the original texture index. No extra geometry/lightmap draw pass is used by SDML v2/v3.
+
+SDML v3 requires a full style-aware SDHLRAD bake. The legacy `-mdllightcheap` approximation intentionally produces only style 0, so it cannot produce animated lightstyle layers.
 
 ## Required network setup
 
-The compiler adds `sdhlt_mdl_lightmap` to each baked entity. The server stores
-the tagged 32-bit value in `pev->iuser1`; `AddToFullPack` copies it to
-`entity_state_t.iuser1`. Copy the branch's `network/delta.lst` to the mod
-root as `<mod>/delta.lst`. It includes a 32-bit `entity_state_t.iuser1`
-entry. The server DLL, client DLL, and delta definition must come from matching
-builds.
+The compiler adds `sdhlt_mdl_lightmap` to each baked entity. The server stores the tagged 32-bit value in `pev->iuser1`; `AddToFullPack` copies it to `entity_state_t.iuser1`. Copy the branch's `network/delta.lst` to the mod root as `<mod>/delta.lst`. The server DLL, client DLL, and delta definition must come from matching builds.
 
 ## Recompiling a map with the same name
 
@@ -32,21 +32,18 @@ After compiling and loading a replacement BSP with the same map name, run:
 sdhlt_reload_lightmaps
 ```
 
-This releases the BSPX-created engine texture objects, clears the client's
-lightmap cache and reloads the current BSPX data on the next studio-model draw.
-Switching to a different BSP path clears the cache automatically. A full game
-restart should not be necessary.
-
-For SDML v1 maps, the client retains the older helper-MDL overlay path for
-backward compatibility. New SDML v2 maps do not need helper MDLs or lightmap
-`.res` entries.
+This releases the BSPX-created engine texture objects, clears the client's lightmap cache and reloads the current BSPX data on the next studio-model draw. Switching to a different BSP path clears the cache automatically. A full game restart should not be necessary.
 
 ## Current limitations
 
 - Xash3D FWGS OpenGL / render API v37 only.
-- Static style 0 only; dynamic/animated lightstyles are not applied yet.
-- Uses the original MDL ST UV channel, not an independent lightmap UV channel.
-- Baked shading uses the model's default sequence pose; static props are the
-  intended target.
-- The baked replacement is a palette-quantized full-resolution texture;
-  the separate, reduced-resolution lightmap is also preserved in BSPX.
+- Animated lightstyles are available only for styles for which SDHLRAD actually exported an independent layer. Unbaked/unsupported styles cannot illuminate the model at runtime.
+- Lightstyle updates currently rebuild the complete affected baked texture when the style intensity changes; no separate shader/multitexture path is used.
+- Uses the original MDL ST UV channel, not an independent lightmap UV channel. Overlapping/mirrored UV islands can therefore blend their baked lighting.
+- The per-texture record layout already handles models with multiple separate MDL material textures (e.g. ten BMPs); it does not merge them into one texture.
+- Baked shading uses the model's default sequence pose; static props are the intended target.
+- Legacy SDML v1 helper-MDL compatibility is temporary. New SDML v2/v3 maps do not need helper MDLs or lightmap `.res` entries.
+
+## Planned independent lightmap UV
+
+The next geometry-format revision should store the lightmap mapping per material/submodel and per triangle corner, rather than assuming one global UV set. A model with ten original BMP materials should remain ten independently addressable material slots (or use explicit atlas-page IDs with per-triangle material/page references). The client must temporarily replace the relevant triangle-corner ST coordinates and restore them after the single studio draw. This is the intended route to avoid overlapping/mirrored UV collisions without merging or losing the model's original material layout.
