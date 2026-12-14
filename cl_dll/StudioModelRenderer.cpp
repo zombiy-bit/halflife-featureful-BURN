@@ -91,8 +91,6 @@ struct SDHLTModelLightmapV3PreparedTexture
 static std::map<int, std::map<int, SDHLTModelLightmapV2Record> > g_SDHLTModelLightmapV2Records;
 static std::map<int, std::map<int, SDHLTModelLightmapV3Record> > g_SDHLTModelLightmapV3Records;
 static std::map<int, std::map<int, SDHLTModelLightmapV3PreparedTexture> > g_SDHLTPreparedStyleTextures;
-static size_t g_SDHLTPreparedStyleBytes = 0;
-static const size_t SDHLT_MAX_PREPARED_STYLE_BYTES = 256u * 1024u * 1024u;
 static std::map<int, std::map<int, std::vector<int> > > g_SDHLTLastStyleValues;
 static std::map<int, std::map<int, int> > g_SDHLTBakedTextureIndices;
 static std::map<int, std::vector<unsigned int> > g_SDHLTOwnedBakedTextures;
@@ -255,7 +253,6 @@ static void SDHLT_ClearModelLightmapState()
 	g_SDHLTModelLightmapV2Records.clear();
 	g_SDHLTModelLightmapV3Records.clear();
 	g_SDHLTPreparedStyleTextures.clear();
-	g_SDHLTPreparedStyleBytes = 0;
 	g_SDHLTLastStyleValues.clear();
 	g_SDHLTModelLightmapRecords.clear();
 	g_SDHLTModelLightmapAssets.clear();
