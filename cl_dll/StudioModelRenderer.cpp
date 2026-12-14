@@ -2865,8 +2865,9 @@ void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int renderm
 
 	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
 	const int instanceId = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
-	if (g_SDHLTModelLightmapV2Records.find(instanceId) != g_SDHLTModelLightmapV2Records.end())
-		return; // v2 uses one baked replacement texture in the original geometry pass.
+	if (g_SDHLTModelLightmapV3Records.find(instanceId) != g_SDHLTModelLightmapV3Records.end() ||
+		g_SDHLTModelLightmapV2Records.find(instanceId) != g_SDHLTModelLightmapV2Records.end())
+		return; // v2/v3 replace material textures in the original geometry pass.
 	gEngfuncs.Con_DPrintf("SDHLT lightmaps: tagged entity %d resolves to instance %d\n",
 		entityIndex, instanceId);
 	std::map<int, std::set<int> >::const_iterator records =
