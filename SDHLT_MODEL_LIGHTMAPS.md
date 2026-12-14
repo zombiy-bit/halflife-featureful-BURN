@@ -1,25 +1,31 @@
 # SDHLT studio-model lightmaps (Xash3D FWGS OpenGL)
 
-The experimental client reads the compiler's `SDHLT_MDL_LIGHTING` BSPX lump.
-New compiler builds use SDML v3: each MDL material texture is stored as its own record, and each record carries one indexed RGB lightmap plane per active baked lightstyle. The original albedo remains the Xash-loaded MDL material texture. The client uploads the baked style planes once, then uses a GLSL/FBO pass to combine the albedo with the current lightstyle weights on the GPU. It does not interpret the runtime GL texture index as an MDL byte offset and does not upload a newly CPU-composited albedo texture for every lightstyle change.
+The client reads the compiler's `SDHLT_MDL_LIGHTING` BSPX lump. The active format is **SDML v4**. This branch is an experimental implementation for the SDHLT test map; it intentionally no longer accepts the old helper-MDL/v1, precombined-v2, or shared-ST-v3 formats.
 
-## SDML versions
+## SDML v4 per-material atlases
 
-- **v1**: legacy helper-MDL overlay path. Retained temporarily for compatibility only.
-- **v2**: one precombined indexed diffuse-times-lightmap texture plus a separate reduced lightmap. Static style 0 only.
-- **v3**: separate indexed RGB light layers keyed by GoldSrc/Xash lightstyle IDs, with a coverage mask per layer and an optional transparency mask. No precombined baked image is needed in BSPX because the source MDL provides the diffuse albedo.
+Each record describes one original MDL material slot. Separate BMP materials remain separate records and separate GPU textures; the compiler does not merge them into one material.
 
-The v3 record is per source MDL texture index. This is intentional: an MDL may contain many separate BMP materials, and every texture is baked independently. The current v3 format still uses the source MDL ST UV channel; it does not yet solve overlapping/mirrored UV islands.
+For each material, SDHLRAD:
+
+- Finds connected UV charts from the source MDL triangle-command vertices. Charts sharing a source command vertex stay together; overlapping or mirrored charts with separate command vertices are packed into separate non-overlapping atlas rectangles.
+- Builds a matching diffuse/albedo atlas from the original material, including the transparent-index mask when present.
+- Bakes one indexed RGB light plane and coverage mask for each exported GoldSrc lightstyle.
+- Exports a remap table from each source MDL command-vertex S/T byte offset to its packed atlas UV.
+
+The client temporarily changes that material's texture index and dimensions, patches the recorded command-vertex S/T pairs, calls the normal `StudioDrawPoints()` once, and restores the original texture metadata and UV bytes immediately afterwards. No helper MDL, `.res` entry, extra geometry pass, or CPU-precombined diffuse texture is used.
 
 ## Live lightstyles
 
-The client reads current style intensities through Xash3D FWGS render API v37:
-- `RenderGetParm(PARM_LIGHTSTYLEVALUE, styleId)` provides the current fixed-point intensity (256 is the normal/default scale).
-- When any referenced style intensity changes, the client updates the material's composite texture with a fullscreen GPU pass into an FBO. Albedo and per-style light textures are sampled directly by GLSL; no per-pixel CPU composition or full texture upload is performed during animation.
-- Style planes and the composite use base-level filtering without mipmaps to avoid regenerating a full mip chain on every animated update. This trades some distant-texture filtering quality for more consistent update performance.
-- The model is still drawn through the original studio geometry path once. The client temporarily swaps the material's `mstudiotexture_t::index`, calls `StudioDrawPoints()`, then restores the original texture index. No extra geometry/lightmap draw pass is used by SDML v2/v3.
+The client reads current style intensities through Xash3D FWGS render API v37. `RenderGetParm(PARM_LIGHTSTYLEVALUE, styleId)` provides the current fixed-point intensity (256 is the normal/default scale).
 
-SDML v3 requires a full style-aware SDHLRAD bake. The legacy `-mdllightcheap` approximation intentionally produces only style 0, so it cannot produce animated lightstyle layers.
+The source albedo atlas and the separate indexed style layers are uploaded to GPU textures. A GLSL 1.20/FBO pass combines them using the current style weights. When a lightstyle changes, only the material's composite GPU texture is redrawn; CPU-side full-texture recomposition and texture re-upload are avoided.
+
+SDHLT atlas, style and composite textures are created with `TF_NOMIPMAP | TF_ALLOW_NEAREST`. Therefore `gl_texture_nearest 1` also switches these non-mipmapped textures to nearest filtering; without `TF_ALLOW_NEAREST`, Xash3D intentionally keeps non-mipmapped textures linear-filtered.
+
+## Incremental first-use preparation
+
+BSPX material records are parsed one per rendered frame. Albedo atlas conversion and style-layer expansion are processed in 64-row batches, with GPU textures created when their CPU-side data is ready. This distributes the initial CPU preparation over frames instead of converting every atlas and every style layer during the first model draw. The actual GL texture upload and the final FBO composite still happen as individual GPU operations.
 
 ## Required network setup
 
@@ -33,18 +39,13 @@ After compiling and loading a replacement BSP with the same map name, run:
 sdhlt_reload_lightmaps
 ```
 
-This releases the BSPX-created engine texture objects, clears the client's lightmap cache and reloads the current BSPX data on the next studio-model draw. Switching to a different BSP path clears the cache automatically. A full game restart should not be necessary.
+This releases the BSPX-created engine texture objects, clears the client's parser and texture caches, and reloads the current BSPX data on subsequent model draws. Switching to a different BSP path clears the cache automatically.
 
 ## Current limitations
 
-- Xash3D FWGS desktop OpenGL / render API v37 with GLSL 1.20 and framebuffer-object support. The GPU must expose at least one texture image unit for albedo plus one additional unit per baked lightstyle layer; materials exceeding the available unit count are skipped.
-- Animated lightstyles are available only for styles for which SDHLRAD actually exported an independent layer. Unbaked/unsupported styles cannot illuminate the model at runtime.
-- The GPU FBO pass still shades the complete affected material texture when a referenced style changes, but avoids CPU pixel loops, full texture data uploads, and mip-chain regeneration. The studio mesh itself is still submitted only once.
-- Uses the original MDL ST UV channel, not an independent lightmap UV channel. Overlapping/mirrored UV islands can therefore blend their baked lighting.
-- The per-texture record layout already handles models with multiple separate MDL material textures (e.g. ten BMPs); it does not merge them into one texture.
+- Requires Xash3D FWGS desktop OpenGL, render API v37, GLSL 1.20, framebuffer-object support, and at least one texture image unit for albedo plus one additional unit per baked lightstyle layer. Materials exceeding the available unit count are skipped.
+- Only styles exported by SDHLRAD can affect the model at runtime.
+- The FBO pass redraws the complete material atlas when a referenced style changes. The model geometry itself is still submitted once.
+- UV charting preserves the source UV parameterization and separates disconnected/overlapping source charts. It is not a new geometric unwrap for arbitrary curved surfaces.
 - Baked shading uses the model's default sequence pose; static props are the intended target.
-- Legacy SDML v1 helper-MDL compatibility is temporary. New SDML v2/v3 maps do not need helper MDLs or lightmap `.res` entries.
-
-## Planned independent lightmap UV
-
-The next geometry-format revision should store the lightmap mapping per material/submodel and per triangle corner, rather than assuming one global UV set. A model with ten original BMP materials should remain ten independently addressable material slots (or use explicit atlas-page IDs with per-triangle material/page references). The client must temporarily replace the relevant triangle-corner ST coordinates and restore them after the single studio draw. This is the intended route to avoid overlapping/mirrored UV collisions without merging or losing the model's original material layout.
+- **SDML v4 is required.** Old test BSPs using helper MDLs or SDML v2/v3 must be recompiled with the v4 compiler.
