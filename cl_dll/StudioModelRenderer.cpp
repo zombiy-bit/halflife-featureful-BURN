@@ -3230,15 +3230,16 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 	studiohdr_t* hdr = (studiohdr_t*)m_pStudioHeader;
 	unsigned char* modelData = (unsigned char*)m_pRenderModel->cache.data;
 	mstudiotexture_t* tex = (mstudiotexture_t*)(modelData + hdr->textureindex);
-	originalIndices.assign((size_t)hdr->numtextures * 3u, 0);
+	originalIndices.assign((size_t)hdr->numtextures * 4u, 0);
 	bool changed = false;
 
 	for (int i = 0; i < hdr->numtextures; ++i)
 	{
-		const size_t stateIndex = (size_t)i * 3u;
+		const size_t stateIndex = (size_t)i * 4u;
 		originalIndices[stateIndex + 0] = tex[i].index;
 		originalIndices[stateIndex + 1] = tex[i].width;
 		originalIndices[stateIndex + 2] = tex[i].height;
+		originalIndices[stateIndex + 3] = tex[i].flags;
 		std::map<int, int>::const_iterator baked = g_SDHLTBakedTextureIndices[id].find(i);
 		if (baked == g_SDHLTBakedTextureIndices[id].end())
 			continue;
@@ -3250,6 +3251,10 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 		{
 			tex[i].width = (int)record->second.textureWidth;
 			tex[i].height = (int)record->second.textureHeight;
+			if (record->second.uvFormat == 1u)
+				tex[i].flags |= STUDIO_NF_UV_COORDS;
+			else
+				tex[i].flags &= ~STUDIO_NF_UV_COORDS;
 		}
 		changed = true;
 	}
@@ -3298,7 +3303,7 @@ void CStudioModelRenderer::StudioRestoreBSPXBakedTextures(const std::vector<int>
 	if (!m_pRenderModel || !m_pRenderModel->cache.data || !m_pStudioHeader)
 		return;
 	studiohdr_t* hdr = (studiohdr_t*)m_pStudioHeader;
-	const size_t textureStateCount = (size_t)hdr->numtextures * 3u;
+	const size_t textureStateCount = (size_t)hdr->numtextures * 4u;
 	if (originalIndices.size() < textureStateCount)
 		return;
 
@@ -3306,10 +3311,11 @@ void CStudioModelRenderer::StudioRestoreBSPXBakedTextures(const std::vector<int>
 	mstudiotexture_t* tex = (mstudiotexture_t*)(modelData + hdr->textureindex);
 	for (int i = 0; i < hdr->numtextures; ++i)
 	{
-		const size_t stateIndex = (size_t)i * 3u;
+		const size_t stateIndex = (size_t)i * 4u;
 		tex[i].index = originalIndices[stateIndex + 0];
 		tex[i].width = originalIndices[stateIndex + 1];
 		tex[i].height = originalIndices[stateIndex + 2];
+		tex[i].flags = originalIndices[stateIndex + 3];
 	}
 
 	// The remaining values are offset/value pairs storing the original four
