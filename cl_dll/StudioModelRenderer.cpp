@@ -3391,26 +3391,13 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 		return false;
 
 	const int id = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
-	if (g_SDHLTModelLightmapV4Records.find(id) == g_SDHLTModelLightmapV4Records.end() &&
-		g_SDHLTModelLightmapV3Records.find(id) == g_SDHLTModelLightmapV3Records.end() &&
-		g_SDHLTModelLightmapV2Records.find(id) == g_SDHLTModelLightmapV2Records.end())
-	{
-		SDHLT_LoadModelLightmapRecords(m_nFrameCount);
-	}
-
-	const bool hasV4 = g_SDHLTModelLightmapV4Records.find(id) != g_SDHLTModelLightmapV4Records.end();
-	const bool hasV3 = g_SDHLTModelLightmapV3Records.find(id) != g_SDHLTModelLightmapV3Records.end();
-	if (hasV4 || hasV3)
-	{
-		if (!SDHLT_CreateStyleBakedTextures(id, (studiohdr_t*)m_pStudioHeader, m_nFrameCount))
-			return false;
-	}
-	else
-	{
-		if (g_SDHLTModelLightmapV2Records.find(id) == g_SDHLTModelLightmapV2Records.end() ||
-			!SDHLT_CreateBakedTextures(id, (studiohdr_t*)m_pStudioHeader))
-			return false;
-	}
+	// Continue the BSPX parser one material record per frame, even after the
+	// first material for this instance has become available.
+	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
+	if (g_SDHLTModelLightmapV4Records.find(id) == g_SDHLTModelLightmapV4Records.end())
+		return false;
+	if (!SDHLT_CreateStyleBakedTextures(id, (studiohdr_t*)m_pStudioHeader, m_nFrameCount))
+		return false;
 
 	studiohdr_t* hdr = (studiohdr_t*)m_pStudioHeader;
 	unsigned char* modelData = (unsigned char*)m_pRenderModel->cache.data;
@@ -3515,173 +3502,6 @@ void CStudioModelRenderer::StudioRestoreBSPXBakedTextures(const std::vector<int>
 #endif
 }
 
-void CStudioModelRenderer::StudioRenderLightmapOverlay(int bodyPart, int rendermode)
-{
-#if OPENGL_AVAILABLE
-	if (!m_pCurrentEntity)
-		return;
-
-	const int entityIndex = m_pCurrentEntity->index;
-	if (g_SDHLTLoggedEntities.insert(entityIndex).second)
-	{
-		const char* modelName = (m_pCurrentEntity->model && m_pCurrentEntity->model->name) ?
-			m_pCurrentEntity->model->name : "<no model>";
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: entity %d model '%s' iuser1=0x%08x\n",
-			entityIndex, modelName, (unsigned int)m_pCurrentEntity->curstate.iuser1);
-	}
-
-	if (!SDHLT_IsTaggedEntity(m_pCurrentEntity))
-		return;
-
-	// OpenGL entry points are resolved dynamically by the client SDK. Never
-	// call the system GL import library directly from this renderer.
-	if (!GL_glBlendFunc || !GL_glDepthFunc || !GL_glDepthMask ||
-		!GL_glDisable || !GL_glEnable || !GL_glGetBooleanv ||
-		!GL_glGetIntegerv || !GL_glGetTexEnviv || !GL_glIsEnabled ||
-		!GL_glTexEnvi)
-	{
-		if (!g_SDHLTLoggedMissingGL)
-		{
-			g_SDHLTLoggedMissingGL = true;
-			gEngfuncs.Con_Printf("SDHLT lightmaps: required OpenGL entry points are unavailable\n");
-		}
-		return;
-	}
-
-	if (!m_pStudioHeader || !m_pRenderModel || !m_pRenderModel->cache.data)
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: tagged entity %d has no studio header/cache\n", entityIndex);
-		return;
-	}
-
-	const int forceFaceFlags = IEngineStudio.GetForceFaceFlags();
-	if (rendermode != kRenderNormal || forceFaceFlags != 0 ||
-		m_nTopColor != 0 || m_nBottomColor != 0)
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: entity %d skipped (render mode %d, force flags %d, remap %d/%d)\n",
-			entityIndex, rendermode, forceFaceFlags, m_nTopColor, m_nBottomColor);
-		return;
-	}
-
-	if (m_pStudioHeader->textureindex <= 0 || m_pStudioHeader->numtextures <= 0 ||
-		m_pStudioHeader->numtextures > MAXSTUDIOSKINS)
-		return;
-
-	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
-	const int instanceId = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
-	if (g_SDHLTModelLightmapV4Records.find(instanceId) != g_SDHLTModelLightmapV4Records.end() ||
-		g_SDHLTModelLightmapV3Records.find(instanceId) != g_SDHLTModelLightmapV3Records.end() ||
-		g_SDHLTModelLightmapV2Records.find(instanceId) != g_SDHLTModelLightmapV2Records.end())
-		return; // embedded atlas records are applied by the original studio geometry pass.
-	gEngfuncs.Con_DPrintf("SDHLT lightmaps: tagged entity %d resolves to instance %d\n",
-		entityIndex, instanceId);
-	std::map<int, std::set<int> >::const_iterator records =
-		g_SDHLTModelLightmapRecords.find(instanceId);
-	if (records == g_SDHLTModelLightmapRecords.end() || records->second.empty())
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: no BSPX texture records for instance %d\n", instanceId);
-		return;
-	}
-
-	SDHLTModelLightmapAsset* asset = SDHLT_GetModelLightmapAsset(instanceId, m_nFrameCount);
-	if (!asset)
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper asset unavailable for instance %d\n", instanceId);
-		return;
-	}
-	if (asset->textureCount != m_pStudioHeader->numtextures || asset->whiteTextureIndex <= 0)
-	{
-		gEngfuncs.Con_Printf("SDHLT lightmaps: texture count mismatch for instance %d (source %d, helper %d, white %d)\n",
-			instanceId, m_pStudioHeader->numtextures, asset->textureCount, asset->whiteTextureIndex);
-		return;
-	}
-
-	studiohdr_t* pHdr = (studiohdr_t*)m_pStudioHeader;
-	mstudiotexture_t* pTexture =
-		(mstudiotexture_t*)((byte*)m_pRenderModel->cache.data + pHdr->textureindex);
-
-	std::vector<int> originalTextureIndices;
-	std::vector<int> originalTextureFlags;
-	originalTextureIndices.resize(pHdr->numtextures);
-	originalTextureFlags.resize(pHdr->numtextures);
-	bool hasLightmap = false;
-
-	for (int i = 0; i < pHdr->numtextures; ++i)
-	{
-		originalTextureIndices[i] = pTexture[i].index;
-		originalTextureFlags[i] = pTexture[i].flags;
-
-		// Every unlit material uses the dedicated white helper texture. For a
-		// mapped material use the matching helper slot, which the Xash model
-		// loader has already registered in its own GL texture table.
-		pTexture[i].index = asset->whiteTextureIndex;
-		if (records->second.find(i) != records->second.end() &&
-			i < (int)asset->textureIndices.size() && asset->textureIndices[i] > 0)
-		{
-			pTexture[i].index = asset->textureIndices[i];
-			hasLightmap = true;
-		}
-
-		// Render this second pass as plain opaque geometry. Depth-equal makes
-		// alpha holes and non-depth-writing translucent surfaces keep the
-		// result from the original pass; the white helper texture is a no-op.
-		pTexture[i].flags = originalTextureFlags[i] & 0x1000; // Xash3D STUDIO_NF_TWOSIDE
-	}
-
-	if (!hasLightmap)
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: instance %d has no usable helper texture indices\n", instanceId);
-		for (int i = 0; i < pHdr->numtextures; ++i)
-		{
-			pTexture[i].index = originalTextureIndices[i];
-			pTexture[i].flags = originalTextureFlags[i];
-		}
-		return;
-	}
-
-	GLboolean blendWasEnabled = GL_glIsEnabled(GL_BLEND);
-	GLboolean oldDepthMask = GL_TRUE;
-	GLint oldBlendSrc = GL_ONE;
-	GLint oldBlendDst = GL_ZERO;
-	GLint oldDepthFunc = GL_LEQUAL;
-	GLint oldTextureEnv = GL_MODULATE;
-
-	GL_glGetBooleanv(GL_DEPTH_WRITEMASK, &oldDepthMask);
-	GL_glGetIntegerv(GL_BLEND_SRC, &oldBlendSrc);
-	GL_glGetIntegerv(GL_BLEND_DST, &oldBlendDst);
-	GL_glGetIntegerv(GL_DEPTH_FUNC, &oldDepthFunc);
-	GL_glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &oldTextureEnv);
-
-	IEngineStudio.StudioSetupModel(bodyPart, (void**)&m_pBodyPart, (void**)&m_pSubModel);
-	IEngineStudio.GL_SetRenderMode(rendermode);
-
-	// The first pass is unlit albedo. This second pass multiplies it by the
-	// independently loaded RGB lightmap. GL_REPLACE ignores studio vertex
-	// colour, and GL_DST_COLOR/GL_ZERO computes framebuffer * lightmap.
-	if (g_SDHLTLoggedOverlays.insert(instanceId).second)
-		gEngfuncs.Con_Printf("SDHLT lightmaps: applying OpenGL lightmap overlay to instance %d\n", instanceId);
-	GL_glEnable(GL_BLEND);
-	GL_glBlendFunc(GL_DST_COLOR, GL_ZERO);
-	GL_glDepthMask(GL_FALSE);
-	GL_glDepthFunc(GL_EQUAL);
-	GL_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-	IEngineStudio.StudioDrawPoints();
-
-	GL_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, oldTextureEnv);
-	GL_glDepthFunc(oldDepthFunc);
-	GL_glDepthMask(oldDepthMask);
-	GL_glBlendFunc(oldBlendSrc, oldBlendDst);
-	if (!blendWasEnabled)
-		GL_glDisable(GL_BLEND);
-
-	for (int i = 0; i < pHdr->numtextures; ++i)
-	{
-		pTexture[i].index = originalTextureIndices[i];
-		pTexture[i].flags = originalTextureFlags[i];
-	}
-#endif
-}
-
 void CStudioModelRenderer::StudioRenderFinal_Hardware()
 {
 	int i;
@@ -3716,8 +3536,6 @@ void CStudioModelRenderer::StudioRenderFinal_Hardware()
 			IEngineStudio.StudioDrawPoints();
 			if (usingEmbeddedBakedTexture)
 				StudioRestoreBSPXBakedTextures(originalBakedTextureIndices);
-			else
-				StudioRenderLightmapOverlay(i, rendermode);
 			IEngineStudio.GL_StudioDrawShadow();
 
 			if (m_reinforceNoneCulling)
