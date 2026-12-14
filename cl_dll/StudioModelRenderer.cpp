@@ -47,38 +47,17 @@ extern render_api_t *g_SDHLTRenderAPI;
 
 static GLuint g_iBlankTex = 0;
 
-struct SDHLTModelLightmapAsset
-{
-	bool attempted;
-	model_t* model;
-	int textureCount;
-	int whiteTextureIndex;
-	int lastAttemptFrame;
-	std::vector<int> textureIndices;
-
-	SDHLTModelLightmapAsset()
-		: attempted(false), model(NULL), textureCount(0), whiteTextureIndex(0), lastAttemptFrame(-100000)
-	{
-	}
-};
-
-struct SDHLTModelLightmapV2Record
-{
-	unsigned int textureWidth, textureHeight, sampleWidth, sampleHeight;
-	unsigned int recordFlags, bakedEncoding, lightEncoding;
-	std::vector<unsigned char> bakedPalette, bakedIndices, lightPalette, lightIndices, alphaMask;
-};
-struct SDHLTModelLightmapV3Layer
+struct SDHLTModelLightmapLayer
 {
 	unsigned int encoding;
 	std::vector<unsigned char> palette, indices, mask;
 };
-struct SDHLTModelLightmapV3UVEntry
+struct SDHLTModelLightmapUVEntry
 {
 	unsigned int offset;
 	unsigned short u, v;
 };
-struct SDHLTModelLightmapV3Record
+struct SDHLTModelLightmapRecord
 {
 	unsigned int textureWidth, textureHeight, sampleWidth, sampleHeight, recordFlags;
 	unsigned int sourceTextureWidth, sourceTextureHeight, uvFormat, albedoEncoding;
@@ -86,23 +65,23 @@ struct SDHLTModelLightmapV3Record
 	bool hasAtlasAlbedo;
 	std::vector<unsigned char> albedoPalette, albedoIndices;
 	std::vector<unsigned char> alphaMask;
-	std::vector<SDHLTModelLightmapV3UVEntry> uvMap;
-	std::map<unsigned int, SDHLTModelLightmapV3Layer> layers;
-	SDHLTModelLightmapV3Record()
+	std::vector<SDHLTModelLightmapUVEntry> uvMap;
+	std::map<unsigned int, SDHLTModelLightmapLayer> layers;
+	SDHLTModelLightmapRecord()
 		: textureWidth(0), textureHeight(0), sampleWidth(0), sampleHeight(0), recordFlags(0),
 		  sourceTextureWidth(0), sourceTextureHeight(0), uvFormat(0), albedoEncoding(0),
 		  instanceId(0), textureIndex(0), hasAtlasAlbedo(false)
 	{
 	}
 };
-struct SDHLTModelLightmapV3PreparedLayer
+struct SDHLTModelLightmapPreparedLayer
 {
 	int textureIndex;
-	SDHLTModelLightmapV3PreparedLayer() : textureIndex(0) {}
+	SDHLTModelLightmapPreparedLayer() : textureIndex(0) {}
 };
-struct SDHLTModelLightmapV3PreparedTexture
+struct SDHLTModelLightmapPreparedTexture
 {
-	std::vector<SDHLTModelLightmapV3PreparedLayer> layers;
+	std::vector<SDHLTModelLightmapPreparedLayer> layers;
 	bool pending;
 	bool failed;
 	unsigned int pendingStyleId;
@@ -114,15 +93,13 @@ struct SDHLTModelLightmapV3PreparedTexture
 	unsigned int pendingAlbedoNextRow;
 	std::vector<unsigned char> pendingAlbedoIndices;
 	std::vector<unsigned char> pendingAlbedoPixels;
-	SDHLTModelLightmapV3PreparedTexture()
+	SDHLTModelLightmapPreparedTexture()
 		: pending(false), failed(false), pendingStyleId(0), pendingNextRow(0),
 		  albedoPending(false), albedoReady(false), pendingAlbedoNextRow(0)
 	{
 	}
 };
-static std::map<int, std::map<int, SDHLTModelLightmapV2Record> > g_SDHLTModelLightmapV2Records;
-static std::map<int, std::map<int, SDHLTModelLightmapV3Record> > g_SDHLTModelLightmapV3Records;
-static std::map<int, std::map<int, SDHLTModelLightmapV3Record> > g_SDHLTModelLightmapV4Records;
+static std::map<int, std::map<int, SDHLTModelLightmapRecord> > g_SDHLTModelLightmapRecords;
 static std::map<int, std::map<int, int> > g_SDHLTAlbedoAtlasIndices;
 static int g_SDHLTLastPrepareFrame = -100000;
 static std::vector<unsigned char> g_SDHLTBSPXLumpData;
@@ -132,21 +109,17 @@ static unsigned int g_SDHLTBSPXRecordIndex = 0;
 static unsigned long long g_SDHLTBSPXAcceptedBytes = 0;
 static int g_SDHLTLastParseFrame = -100000;
 static bool g_SDHLTBSPXParserActive = false;
-static std::map<int, std::map<int, SDHLTModelLightmapV3PreparedTexture> > g_SDHLTPreparedStyleTextures;
+static std::map<int, std::map<int, SDHLTModelLightmapPreparedTexture> > g_SDHLTPreparedStyleTextures;
 static std::map<int, std::map<int, std::vector<int> > > g_SDHLTLastStyleValues;
 static std::map<int, std::map<int, int> > g_SDHLTBakedTextureIndices;
 static std::map<int, std::vector<unsigned int> > g_SDHLTOwnedBakedTextures;
 static size_t g_SDHLTBakedTextureBytes = 0;
 static const size_t SDHLT_MAX_BSPX_PAYLOAD_BYTES = 256u * 1024u * 1024u;
 static const size_t SDHLT_MAX_BAKED_TEXTURE_BYTES = 512u * 1024u * 1024u;
-static std::map<int, std::set<int> > g_SDHLTModelLightmapRecords;
-static std::map<int, SDHLTModelLightmapAsset> g_SDHLTModelLightmapAssets;
 static std::string g_SDHLTLoadedMap;
-static std::string g_SDHLTMapName;
 static bool g_SDHLTMapLoadAttempted = false;
 static int g_SDHLTMapLastAttemptFrame = -100000;
-static std::set<int> g_SDHLTLoggedEntities;
-static std::set<int> g_SDHLTLoggedOverlays;
+static std::set<int> g_SDHLTLoggedInstances;
 static bool g_SDHLTLoggedMissingGL = false;
 
 #ifndef GL_FRAMEBUFFER
@@ -292,9 +265,7 @@ static void SDHLT_ClearModelLightmapState()
 	g_SDHLTOwnedBakedTextures.clear();
 	g_SDHLTBakedTextureBytes = 0;
 	g_SDHLTBakedTextureIndices.clear();
-	g_SDHLTModelLightmapV2Records.clear();
-	g_SDHLTModelLightmapV3Records.clear();
-	g_SDHLTModelLightmapV4Records.clear();
+	g_SDHLTModelLightmapRecords.clear();
 	g_SDHLTAlbedoAtlasIndices.clear();
 	g_SDHLTLastPrepareFrame = -100000;
 	g_SDHLTBSPXLumpData.clear();
@@ -306,10 +277,7 @@ static void SDHLT_ClearModelLightmapState()
 	g_SDHLTBSPXParserActive = false;
 	g_SDHLTPreparedStyleTextures.clear();
 	g_SDHLTLastStyleValues.clear();
-	g_SDHLTModelLightmapRecords.clear();
-	g_SDHLTModelLightmapAssets.clear();
-	g_SDHLTLoggedEntities.clear();
-	g_SDHLTLoggedOverlays.clear();
+	g_SDHLTLoggedInstances.clear();
 }
 
 static bool SDHLT_GetCurrentMapPaths(std::string& bspPath, std::string& mapName)
@@ -352,7 +320,7 @@ static bool SDHLT_GetCurrentMapPaths(std::string& bspPath, std::string& mapName)
 }
 
 static bool SDHLT_ParseV4Record(size_t& cursor,
-	SDHLTModelLightmapV3Record& item, unsigned long long& payloadBytes)
+	SDHLTModelLightmapRecord& item, unsigned long long& payloadBytes)
 {
 	const size_t lumpLength = g_SDHLTBSPXLumpData.size();
 	if (cursor > lumpLength || 72u > lumpLength - cursor)
@@ -440,7 +408,7 @@ static bool SDHLT_ParseV4Record(size_t& cursor,
 			layerBytes > (unsigned long long)(lumpLength - cursor))
 			return false;
 
-		SDHLTModelLightmapV3Layer layer;
+		SDHLTModelLightmapLayer layer;
 		layer.encoding = encoding;
 		layer.palette.assign(g_SDHLTBSPXLumpData.begin() + cursor,
 			g_SDHLTBSPXLumpData.begin() + cursor + 768u);
@@ -483,7 +451,7 @@ static bool SDHLT_ParseV4Record(size_t& cursor,
 		if (!offset || offset > 64u * 1024u * 1024u ||
 			!seenOffsets.insert(offset).second)
 			return false;
-		SDHLTModelLightmapV3UVEntry entry;
+		SDHLTModelLightmapUVEntry entry;
 		entry.offset = offset;
 		entry.u = u;
 		entry.v = v;
@@ -500,10 +468,10 @@ static bool SDHLT_ParseV4Record(size_t& cursor,
 static void SDHLT_FinishBSPXParser(bool valid)
 {
 	if (!valid)
-		g_SDHLTModelLightmapV4Records.clear();
+		g_SDHLTModelLightmapRecords.clear();
 	unsigned int recordTotal = 0;
-	for (std::map<int, std::map<int, SDHLTModelLightmapV3Record> >::const_iterator it =
-		g_SDHLTModelLightmapV4Records.begin(); it != g_SDHLTModelLightmapV4Records.end(); ++it)
+	for (std::map<int, std::map<int, SDHLTModelLightmapRecord> >::const_iterator it =
+		g_SDHLTModelLightmapRecords.begin(); it != g_SDHLTModelLightmapRecords.end(); ++it)
 		recordTotal += (unsigned int)it->second.size();
 	g_SDHLTBSPXLumpData.clear();
 	g_SDHLTBSPXCursor = 12u;
@@ -514,7 +482,7 @@ static void SDHLT_FinishBSPXParser(bool valid)
 	g_SDHLTMapLoadAttempted = true;
 	gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v4 parse %s; %u atlas/material records for %u instance(s)\n",
 		valid ? "complete" : "aborted", valid ? recordTotal : 0u,
-		valid ? (unsigned int)g_SDHLTModelLightmapV4Records.size() : 0u);
+		valid ? (unsigned int)g_SDHLTModelLightmapRecords.size() : 0u);
 }
 
 static void SDHLT_LoadModelLightmapRecords(int frameCount)
@@ -531,7 +499,6 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 	{
 		SDHLT_ClearModelLightmapState();
 		g_SDHLTLoadedMap = bspPath;
-		g_SDHLTMapName = mapName;
 		g_SDHLTMapLoadAttempted = false;
 		g_SDHLTMapLastAttemptFrame = -100000;
 	}
@@ -627,7 +594,7 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 	}
 
 	const unsigned int recordIndex = g_SDHLTBSPXRecordIndex;
-	SDHLTModelLightmapV3Record item;
+	SDHLTModelLightmapRecord item;
 	unsigned long long payloadBytes = 0;
 	if (!SDHLT_ParseV4Record(g_SDHLTBSPXCursor, item, payloadBytes))
 	{
@@ -636,7 +603,7 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 		SDHLT_FinishBSPXParser(false);
 		return;
 	}
-	g_SDHLTModelLightmapV4Records[(int)item.instanceId][(int)item.textureIndex] = item;
+	g_SDHLTModelLightmapRecords[(int)item.instanceId][(int)item.textureIndex] = item;
 	g_SDHLTLastParseFrame = frameCount;
 	g_SDHLTBSPXAcceptedBytes += payloadBytes;
 	++g_SDHLTBSPXRecordIndex;
@@ -644,122 +611,7 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 		SDHLT_FinishBSPXParser(true);
 }
 
-static SDHLTModelLightmapAsset* SDHLT_GetModelLightmapAsset(int instanceId, int frameCount)
-{
-	std::map<int, SDHLTModelLightmapAsset>::iterator cached =
-		g_SDHLTModelLightmapAssets.find(instanceId);
-	if (cached != g_SDHLTModelLightmapAssets.end())
-	{
-		if (cached->second.model)
-			return &cached->second;
-		// Resource manifests may download helper MDLs after the first visible
-		// frame. Do not permanently cache a failed Mod_ForName() result.
-		if (frameCount - cached->second.lastAttemptFrame < 60)
-			return NULL;
-		g_SDHLTModelLightmapAssets.erase(cached);
-	}
-
-	SDHLTModelLightmapAsset asset;
-	asset.attempted = true;
-	asset.lastAttemptFrame = frameCount;
-
-	if (!IEngineStudio.Mod_ForName || !IEngineStudio.Mod_Extradata || g_SDHLTMapName.empty())
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: studio model API unavailable for instance %d\n", instanceId);
-		g_SDHLTModelLightmapAssets[instanceId] = asset;
-		return NULL;
-	}
-
-	char helperPath[256];
-	snprintf(helperPath, sizeof(helperPath),
-		"models/lightmaps/%s/sdhlt_lightmap_%04d.mdl", g_SDHLTMapName.c_str(), instanceId);
-
-	asset.model = IEngineStudio.Mod_ForName(helperPath, 0);
-	if (!asset.model)
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper MDL '%s' is not loaded/available; will retry\n", helperPath);
-		g_SDHLTModelLightmapAssets[instanceId] = asset;
-		return NULL;
-	}
-
-	studiohdr_t* helperHeader = (studiohdr_t*)IEngineStudio.Mod_Extradata(asset.model);
-	if (!helperHeader || helperHeader->textureindex <= 0 ||
-		helperHeader->numtextures < 2 || helperHeader->numtextures > MAXSTUDIOSKINS + 1)
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper MDL '%s' has invalid texture header\n", helperPath);
-		asset.model = NULL;
-		g_SDHLTModelLightmapAssets[instanceId] = asset;
-		return NULL;
-	}
-
-	const size_t tableEnd = (size_t)helperHeader->textureindex +
-		(size_t)helperHeader->numtextures * sizeof(mstudiotexture_t);
-	if (tableEnd > (size_t)helperHeader->length)
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper MDL '%s' texture table exceeds file length\n", helperPath);
-		asset.model = NULL;
-		g_SDHLTModelLightmapAssets[instanceId] = asset;
-		return NULL;
-	}
-
-	mstudiotexture_t* helperTextures = (mstudiotexture_t*)
-		((byte*)helperHeader + helperHeader->textureindex);
-
-	asset.textureCount = helperHeader->numtextures - 1;
-	asset.textureIndices.resize(asset.textureCount, 0);
-	for (int i = 0; i < asset.textureCount; ++i)
-		asset.textureIndices[i] = helperTextures[i].index;
-	asset.whiteTextureIndex = helperTextures[asset.textureCount].index;
-
-	if (asset.whiteTextureIndex <= 0)
-	{
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: helper MDL '%s' white texture index is invalid (%d)\n",
-			helperPath, asset.whiteTextureIndex);
-		asset.model = NULL;
-	}
-
-	if (asset.model)
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: loaded helper '%s' (%d lightmap slot(s), white texture %d)\n",
-			helperPath, asset.textureCount, asset.whiteTextureIndex);
-
-	g_SDHLTModelLightmapAssets[instanceId] = asset;
-	return asset.model ? &g_SDHLTModelLightmapAssets[instanceId] : NULL;
-}
-
-static bool SDHLT_UnpackBakedIndices(const SDHLTModelLightmapV2Record& data,
-	std::vector<unsigned char>& output, size_t expected)
-{
-	output.clear();
-	if (data.bakedEncoding == 0)
-	{
-		if (data.bakedIndices.size() != expected) return false;
-		output = data.bakedIndices;
-		return true;
-	}
-	if (data.bakedEncoding != 1) return false;
-	size_t cursor = 0;
-	output.reserve(expected);
-	while (cursor < data.bakedIndices.size() && output.size() < expected)
-	{
-		const unsigned int control = data.bakedIndices[cursor++];
-		const size_t count = (control & 0x80u) ? ((control & 0x7Fu) + 1u) : (control + 1u);
-		if (count > expected - output.size()) return false;
-		if (control & 0x80u)
-		{
-			if (cursor >= data.bakedIndices.size()) return false;
-			output.insert(output.end(), count, data.bakedIndices[cursor++]);
-		}
-		else
-		{
-			if (count > data.bakedIndices.size() - cursor) return false;
-			output.insert(output.end(), data.bakedIndices.begin()+cursor, data.bakedIndices.begin()+cursor+count);
-			cursor += count;
-		}
-	}
-	return cursor == data.bakedIndices.size() && output.size() == expected;
-}
-
-static bool SDHLT_UnpackStyleIndices(const SDHLTModelLightmapV3Layer& layer,
+static bool SDHLT_UnpackStyleIndices(const SDHLTModelLightmapLayer& layer,
 	std::vector<unsigned char>& output, size_t expected)
 {
 	output.clear();
@@ -1039,7 +891,7 @@ static SDHLTGPUStyleProgram* SDHLT_GetGPUStyleProgram(unsigned int layerCount)
 
 static bool SDHLT_RenderGPUStyleComposite(
 	int sourceTexture, int outputTexture,
-	const SDHLTModelLightmapV3PreparedTexture& prepared,
+	const SDHLTModelLightmapPreparedTexture& prepared,
 	const std::vector<int>& currentScales,
 	unsigned int width, unsigned int height)
 {
@@ -1160,8 +1012,8 @@ static bool SDHLT_RenderGPUStyleComposite(
 }
 
 static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
-	const SDHLTModelLightmapV3Record& data,
-	SDHLTModelLightmapV3PreparedTexture& prepared, int frameCount)
+	const SDHLTModelLightmapRecord& data,
+	SDHLTModelLightmapPreparedTexture& prepared, int frameCount)
 {
 	std::map<int, int>::const_iterator existing = g_SDHLTAlbedoAtlasIndices[instanceId].find(textureIndex);
 	if (existing != g_SDHLTAlbedoAtlasIndices[instanceId].end())
@@ -1184,7 +1036,7 @@ static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
 
 	if (!prepared.albedoPending && !prepared.albedoReady)
 	{
-		SDHLTModelLightmapV3Layer encoded;
+		SDHLTModelLightmapLayer encoded;
 		encoded.encoding = data.albedoEncoding;
 		encoded.palette = data.albedoPalette;
 		encoded.indices = data.albedoIndices;
@@ -1249,7 +1101,7 @@ static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
 	return atlasTexture;
 }
 
-static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHeader, int frameCount)
+static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader, int frameCount)
 {
 	if (!g_SDHLTRenderAPI || !g_SDHLTRenderAPI->GL_CreateTexture ||
 		!g_SDHLTRenderAPI->GL_FreeTexture || !g_SDHLTRenderAPI->RenderGetParm)
@@ -1271,28 +1123,19 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 	if (maxImageUnits <= 1)
 		return false;
 
-	const std::map<int, SDHLTModelLightmapV3Record>* recordMap = NULL;
-	std::map<int, std::map<int, SDHLTModelLightmapV3Record> >::const_iterator recordsV4 =
-		g_SDHLTModelLightmapV4Records.find(instanceId);
-	if (recordsV4 != g_SDHLTModelLightmapV4Records.end())
-		recordMap = &recordsV4->second;
-	else
-	{
-		std::map<int, std::map<int, SDHLTModelLightmapV3Record> >::const_iterator recordsV3 =
-			g_SDHLTModelLightmapV3Records.find(instanceId);
-		if (recordsV3 != g_SDHLTModelLightmapV3Records.end())
-			recordMap = &recordsV3->second;
-	}
-	if (!recordMap)
+	std::map<int, std::map<int, SDHLTModelLightmapRecord> >::const_iterator records =
+		g_SDHLTModelLightmapRecords.find(instanceId);
+	if (records == g_SDHLTModelLightmapRecords.end())
 		return false;
+	const std::map<int, SDHLTModelLightmapRecord>* recordMap = &records->second;
 
 	mstudiotexture_t* sourceTextures = (mstudiotexture_t*)((byte*)sourceHeader + sourceHeader->textureindex);
 	unsigned int updatedCount = 0;
-	for (std::map<int, SDHLTModelLightmapV3Record>::const_iterator rec = recordMap->begin();
+	for (std::map<int, SDHLTModelLightmapRecord>::const_iterator rec = recordMap->begin();
 		rec != recordMap->end(); ++rec)
 	{
 		const int ti = rec->first;
-		const SDHLTModelLightmapV3Record& data = rec->second;
+		const SDHLTModelLightmapRecord& data = rec->second;
 		const unsigned int expectedSourceWidth = data.sourceTextureWidth ? data.sourceTextureWidth : data.textureWidth;
 		const unsigned int expectedSourceHeight = data.sourceTextureHeight ? data.sourceTextureHeight : data.textureHeight;
 		if (ti < 0 || ti >= sourceHeader->numtextures ||
@@ -1311,7 +1154,7 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			continue;
 		}
 
-		SDHLTModelLightmapV3PreparedTexture& prepared = g_SDHLTPreparedStyleTextures[instanceId][ti];
+		SDHLTModelLightmapPreparedTexture& prepared = g_SDHLTPreparedStyleTextures[instanceId][ti];
 		const int sourceTexture = data.hasAtlasAlbedo ?
 			SDHLT_CreateAlbedoAtlasTexture(instanceId, ti, data, prepared, frameCount) : sourceTextures[ti].index;
 		if (sourceTexture <= 0)
@@ -1324,7 +1167,7 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			continue;
 
 		std::vector<int> currentScales;
-		for (std::map<unsigned int, SDHLTModelLightmapV3Layer>::const_iterator layerIt = data.layers.begin();
+		for (std::map<unsigned int, SDHLTModelLightmapLayer>::const_iterator layerIt = data.layers.begin();
 			layerIt != data.layers.end(); ++layerIt)
 		{
 			int scale = (int)g_SDHLTRenderAPI->RenderGetParm(PARM_LIGHTSTYLEVALUE, (int)layerIt->first);
@@ -1364,7 +1207,7 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 
 			if (!prepared.pending)
 			{
-				std::map<unsigned int, SDHLTModelLightmapV3Layer>::const_iterator nextLayer =
+				std::map<unsigned int, SDHLTModelLightmapLayer>::const_iterator nextLayer =
 					data.layers.begin();
 				for (size_t layerIndex = 0; layerIndex < prepared.layers.size() && nextLayer != data.layers.end(); ++layerIndex)
 					++nextLayer;
@@ -1387,7 +1230,7 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 				prepared.pending = true;
 			}
 
-			std::map<unsigned int, SDHLTModelLightmapV3Layer>::const_iterator pendingLayer =
+			std::map<unsigned int, SDHLTModelLightmapLayer>::const_iterator pendingLayer =
 				data.layers.find(prepared.pendingStyleId);
 			if (pendingLayer == data.layers.end() ||
 				prepared.pendingSampleIndices.size() != samplePixels ||
@@ -1470,7 +1313,7 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 					prepared.pendingPixels.clear();
 					continue;
 				}
-				SDHLTModelLightmapV3PreparedLayer preparedLayer;
+				SDHLTModelLightmapPreparedLayer preparedLayer;
 				preparedLayer.textureIndex = layerTexture;
 				prepared.layers.push_back(preparedLayer);
 				g_SDHLTOwnedBakedTextures[instanceId].push_back((unsigned int)layerTexture);
@@ -1509,7 +1352,7 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 		else
 			outputTexture = existingTexture->second;
 
-		SDHLTModelLightmapV3PreparedTexture& preparedTexture = prepared;
+		SDHLTModelLightmapPreparedTexture& preparedTexture = prepared;
 		if (!SDHLT_RenderGPUStyleComposite(sourceTexture, outputTexture,
 			preparedTexture, currentScales, data.textureWidth, data.textureHeight))
 		{
@@ -1531,80 +1374,8 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 	if (g_SDHLTBakedTextureIndices[instanceId].empty())
 		return false;
 	if (updatedCount)
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: GPU-composited %u SDML v4/v3 material atlas texture(s) for instance %d from live lightstyles\n",
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: GPU-composited %u SDML v4 material atlas texture(s) for instance %d from live lightstyles\n",
 			updatedCount, instanceId);
-	return true;
-}
-
-static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
-{
-	if (!g_SDHLTRenderAPI || !g_SDHLTRenderAPI->GL_CreateTexture ||
-		!g_SDHLTRenderAPI->GL_FreeTexture)
-	{
-		if (!g_SDHLTLoggedMissingGL)
-		{
-			g_SDHLTLoggedMissingGL = true;
-			gEngfuncs.Con_Printf("SDHLT lightmaps: Xash3D render API v37 texture functions are unavailable\n");
-		}
-		return false;
-	}
-	if (!sourceHeader || sourceHeader->textureindex <= 0 || sourceHeader->numtextures <= 0 ||
-		sourceHeader->numtextures > MAXSTUDIOSKINS)
-		return false;
-	std::map<int, std::map<int, SDHLTModelLightmapV2Record> >::const_iterator records =
-		g_SDHLTModelLightmapV2Records.find(instanceId);
-	if (records == g_SDHLTModelLightmapV2Records.end()) return false;
-	if (g_SDHLTBakedTextureIndices[instanceId].size() >= records->second.size()) return true;
-
-	mstudiotexture_t* sourceTextures = (mstudiotexture_t*)((byte*)sourceHeader+sourceHeader->textureindex);
-	for (std::map<int, SDHLTModelLightmapV2Record>::const_iterator rec=records->second.begin();rec!=records->second.end();++rec)
-	{
-		const int ti=rec->first;
-		const SDHLTModelLightmapV2Record& data=rec->second;
-		if (g_SDHLTBakedTextureIndices[instanceId].find(ti) != g_SDHLTBakedTextureIndices[instanceId].end())
-			continue;
-		if(ti<0||ti>=sourceHeader->numtextures||sourceTextures[ti].width!=(int)data.textureWidth||
-			sourceTextures[ti].height!=(int)data.textureHeight) continue;
-		const size_t pixels=(size_t)data.textureWidth*data.textureHeight;
-		const size_t textureBytes = pixels * 4u;
-		if (textureBytes > SDHLT_MAX_BAKED_TEXTURE_BYTES - g_SDHLTBakedTextureBytes)
-		{
-			gEngfuncs.Con_Printf("SDHLT lightmaps: embedded textures exceed the 512 MiB GPU texture safety budget; instance %d texture %d skipped\n",
-				instanceId, ti);
-			continue;
-		}
-		std::vector<unsigned char> indices;
-		if(!SDHLT_UnpackBakedIndices(data,indices,pixels)) continue;
-		const bool hasAlpha = !data.alphaMask.empty();
-		const size_t outputComponents = hasAlpha ? 4u : 3u;
-		std::vector<unsigned char> rgba(pixels * outputComponents, 255);
-		for(size_t p=0;p<pixels;++p)
-		{
-			const unsigned int pi=indices[p];
-			rgba[p*outputComponents+0]=data.bakedPalette[pi*3+0];
-			rgba[p*outputComponents+1]=data.bakedPalette[pi*3+1];
-			rgba[p*outputComponents+2]=data.bakedPalette[pi*3+2];
-			if(hasAlpha && (data.alphaMask[p>>3]&(1u<<(p&7u)))==0) rgba[p*4+3]=0;
-		}
-		char name[256];
-		// Texture names must fit Xash3D's fixed texture-name table. We free
-		// these objects on map change/reload, so instance+texture IDs suffice.
-		snprintf(name,sizeof(name),"*sdhl2_%04d_%02d",instanceId,ti);
-		// Match the normal studio texture's repeat addressing. Only mark alpha
-		// when the source MDL material carries a transparent-index mask.
-		texFlags_t flags=TF_COLORMAP;
-		if(hasAlpha) flags=(texFlags_t)(flags|TF_HAS_ALPHA);
-		const int tex=g_SDHLTRenderAPI->GL_CreateTexture(name,(int)data.textureWidth,(int)data.textureHeight,&rgba[0],flags);
-		if(tex>0)
-		{
-			g_SDHLTBakedTextureIndices[instanceId][ti]=tex;
-			g_SDHLTOwnedBakedTextures[instanceId].push_back((unsigned int)tex);
-			g_SDHLTBakedTextureBytes += textureBytes;
-		}
-	}
-	if(g_SDHLTBakedTextureIndices[instanceId].empty()) return false;
-	gEngfuncs.Con_DPrintf("SDHLT lightmaps: created %u embedded baked texture(s) for instance %d\n",
-		(unsigned int)g_SDHLTBakedTextureIndices[instanceId].size(),instanceId);
 	return true;
 }
 
@@ -1613,7 +1384,6 @@ void SDHLT_ReloadLightmaps_f(void)
 #if OPENGL_AVAILABLE
 	SDHLT_ClearModelLightmapState();
 	g_SDHLTLoadedMap.clear();
-	g_SDHLTMapName.clear();
 	g_SDHLTMapLoadAttempted=false;
 	g_SDHLTMapLastAttemptFrame=-100000;
 	gEngfuncs.Con_Printf("SDHLT lightmaps: cache cleared; BSPX will be reloaded on the next model draw\n");
@@ -3431,9 +3201,9 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 	// Continue the BSPX parser one material record per frame, even after the
 	// first material for this instance has become available.
 	SDHLT_LoadModelLightmapRecords(m_nFrameCount);
-	if (g_SDHLTModelLightmapV4Records.find(id) == g_SDHLTModelLightmapV4Records.end())
+	if (g_SDHLTModelLightmapRecords.find(id) == g_SDHLTModelLightmapRecords.end())
 		return false;
-	if (!SDHLT_CreateStyleBakedTextures(id, (studiohdr_t*)m_pStudioHeader, m_nFrameCount))
+	if (!SDHLT_CreateBakedTextures(id, (studiohdr_t*)m_pStudioHeader, m_nFrameCount))
 		return false;
 
 	studiohdr_t* hdr = (studiohdr_t*)m_pStudioHeader;
@@ -3453,15 +3223,12 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 			continue;
 
 		tex[i].index = baked->second;
-		if (hasV4)
+		std::map<int, SDHLTModelLightmapRecord>::const_iterator record =
+			g_SDHLTModelLightmapRecords[id].find(i);
+		if (record != g_SDHLTModelLightmapRecords[id].end())
 		{
-			std::map<int, SDHLTModelLightmapV3Record>::const_iterator record =
-				g_SDHLTModelLightmapV4Records[id].find(i);
-			if (record != g_SDHLTModelLightmapV4Records[id].end())
-			{
-				tex[i].width = (int)record->second.textureWidth;
-				tex[i].height = (int)record->second.textureHeight;
-			}
+			tex[i].width = (int)record->second.textureWidth;
+			tex[i].height = (int)record->second.textureHeight;
 		}
 		changed = true;
 	}
@@ -3469,10 +3236,9 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 	// Patch only the MDL command-vertex S/T pairs belonging to atlas materials.
 	// Each byte offset is restored after StudioDrawPoints(), retaining the
 	// engine's normal studio geometry submission and its single draw pass.
-	if (hasV4)
 	{
-		std::map<int, SDHLTModelLightmapV3Record>& records = g_SDHLTModelLightmapV4Records[id];
-		for (std::map<int, SDHLTModelLightmapV3Record>::const_iterator record = records.begin();
+		std::map<int, SDHLTModelLightmapRecord>& records = g_SDHLTModelLightmapRecords[id];
+		for (std::map<int, SDHLTModelLightmapRecord>::const_iterator record = records.begin();
 			record != records.end(); ++record)
 		{
 			const int textureIndex = record->first;
@@ -3480,7 +3246,7 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 				continue;
 			for (size_t uvIndex = 0; uvIndex < record->second.uvMap.size(); ++uvIndex)
 			{
-				const SDHLTModelLightmapV3UVEntry& uv = record->second.uvMap[uvIndex];
+				const SDHLTModelLightmapUVEntry& uv = record->second.uvMap[uvIndex];
 				if (uv.offset == 0 || uv.offset > (unsigned int)hdr->length ||
 					4u > (unsigned int)hdr->length - uv.offset)
 					continue;
@@ -3497,7 +3263,7 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 		}
 	}
 
-	if (changed && g_SDHLTLoggedOverlays.insert(id).second)
+	if (changed && g_SDHLTLoggedInstances.insert(id).second)
 		gEngfuncs.Con_Printf("SDHLT lightmaps: using SDML v4 atlas/albedo textures and independent UVs for instance %d (single geometry pass)\n", id);
 	return changed;
 #else
