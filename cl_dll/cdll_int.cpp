@@ -1070,7 +1070,8 @@ extern "C" int DLLEXPORT HUD_GetRenderInterface( int version, void *renderfuncs,
 		return 0;
 
 	g_SDHLTRenderAPI = (render_api_t *)renderfuncs;
-	if (!g_SDHLTRenderAPI->GL_CreateTexture || !g_SDHLTRenderAPI->GL_FreeTexture)
+	if (!g_SDHLTRenderAPI->GL_CreateTexture || !g_SDHLTRenderAPI->GL_FreeTexture ||
+		!g_SDHLTRenderAPI->RenderGetParm)
 	{
 		g_SDHLTRenderAPI = NULL;
 		return 0;
