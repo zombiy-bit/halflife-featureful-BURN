@@ -101,7 +101,8 @@ struct SDHLTModelLightmapPreparedTexture
 };
 static std::map<int, std::map<int, SDHLTModelLightmapRecord> > g_SDHLTModelLightmapRecords;
 static std::map<int, std::map<int, int> > g_SDHLTAlbedoAtlasIndices;
-static int g_SDHLTLastPrepareFrame = -100000;
+static int g_SDHLTPrepareBudgetFrame = -100000;
+static unsigned int g_SDHLTPrepareTasksThisFrame = 0;
 static std::vector<unsigned char> g_SDHLTBSPXLumpData;
 static size_t g_SDHLTBSPXCursor = 12u;
 static unsigned int g_SDHLTBSPXRecordCount = 0;
@@ -252,6 +253,27 @@ static unsigned int SDHLT_ReadLE32(const unsigned char* p)
 		((unsigned int)p[3] << 24);
 }
 
+static bool SDHLT_TakePrepareBudget(int frameCount)
+{
+	if (g_SDHLTPrepareBudgetFrame != frameCount)
+	{
+		g_SDHLTPrepareBudgetFrame = frameCount;
+		g_SDHLTPrepareTasksThisFrame = 0;
+	}
+	if (g_SDHLTPrepareTasksThisFrame >= 2u)
+		return false;
+	++g_SDHLTPrepareTasksThisFrame;
+	return true;
+}
+
+static unsigned int SDHLT_PrepareRowsPerBatch(unsigned int textureWidth, unsigned int textureHeight)
+{
+	if (!textureWidth)
+		return 1u;
+	const unsigned int rows = 262144u / textureWidth;
+	return qmax(1u, qmin(textureHeight, rows));
+}
+
 static void SDHLT_ClearModelLightmapState()
 {
 	SDHLT_ShutdownGPUComposer();
@@ -267,7 +289,8 @@ static void SDHLT_ClearModelLightmapState()
 	g_SDHLTBakedTextureIndices.clear();
 	g_SDHLTModelLightmapRecords.clear();
 	g_SDHLTAlbedoAtlasIndices.clear();
-	g_SDHLTLastPrepareFrame = -100000;
+	g_SDHLTPrepareBudgetFrame = -100000;
+	g_SDHLTPrepareTasksThisFrame = 0;
 	g_SDHLTBSPXLumpData.clear();
 	g_SDHLTBSPXCursor = 12u;
 	g_SDHLTBSPXRecordCount = 0;
@@ -1049,12 +1072,12 @@ static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
 
 	if (!prepared.albedoPending)
 		return 0;
-	if (g_SDHLTLastPrepareFrame == frameCount)
+	if (!SDHLT_TakePrepareBudget(frameCount))
 		return 0;
 
-	const unsigned int rowsPerFrame = 64u;
+	const unsigned int rowsPerBatch = SDHLT_PrepareRowsPerBatch(data.textureWidth, data.textureHeight);
 	const unsigned int endRow = (unsigned int)qmin((int)data.textureHeight,
-		(int)prepared.pendingAlbedoNextRow + (int)rowsPerFrame);
+		(int)prepared.pendingAlbedoNextRow + (int)rowsPerBatch);
 	for (unsigned int y = prepared.pendingAlbedoNextRow; y < endRow; ++y)
 	{
 		const size_t rowStart = (size_t)y * data.textureWidth;
@@ -1071,7 +1094,6 @@ static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
 		}
 	}
 	prepared.pendingAlbedoNextRow = endRow;
-	g_SDHLTLastPrepareFrame = frameCount;
 	if (prepared.pendingAlbedoNextRow < data.textureHeight)
 		return 0;
 
@@ -1202,7 +1224,7 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader,
 			// Limit CPU decompression/upsampling work to one small row batch per
 			// frame. The first draw can therefore keep using the original model
 			// while the atlas/style textures are prepared incrementally.
-			if (g_SDHLTLastPrepareFrame == frameCount)
+			if (!SDHLT_TakePrepareBudget(frameCount))
 				continue;
 
 			if (!prepared.pending)
@@ -1294,7 +1316,6 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader,
 				prepared.pendingPixels[dst * 4u + 3u] = 255u;
 			}
 			prepared.pendingNextRow = endRow;
-			g_SDHLTLastPrepareFrame = frameCount;
 
 			if (prepared.pendingNextRow >= data.textureHeight)
 			{
