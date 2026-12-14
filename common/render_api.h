@@ -18,6 +18,7 @@ GNU General Public License for more details.
 
 #include <stdint.h> // intptr_t
 #include <stddef.h> // size_t
+#include "xash_render_compat_types.h"
 #include "lightstyle.h"
 
 // this header only needs byte, vec3_t, qboolean and colorVec, all of which come
