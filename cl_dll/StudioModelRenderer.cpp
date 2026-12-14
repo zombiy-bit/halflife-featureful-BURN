@@ -16,6 +16,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <math.h>
 #include <stdio.h>
 #include <map>
 #include <set>
