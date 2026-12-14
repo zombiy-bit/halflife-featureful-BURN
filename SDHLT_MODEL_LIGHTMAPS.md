@@ -1,7 +1,7 @@
 # SDHLT studio-model lightmaps (Xash3D FWGS OpenGL)
 
 The experimental client reads the compiler's `SDHLT_MDL_LIGHTING` BSPX lump.
-New compiler builds use SDML v3: each MDL material texture is stored as its own record, and each record carries one indexed RGB lightmap plane per active baked lightstyle. The original MDL diffuse texture remains the albedo; the client combines the albedo with the live style-weighted light layers and uploads/updates an engine-owned texture.
+New compiler builds use SDML v3: each MDL material texture is stored as its own record, and each record carries one indexed RGB lightmap plane per active baked lightstyle. The original albedo remains the Xash-loaded MDL material texture. The client uploads the baked style planes once, then uses a GLSL/FBO pass to combine the albedo with the current lightstyle weights on the GPU. It does not interpret the runtime GL texture index as an MDL byte offset and does not upload a newly CPU-composited albedo texture for every lightstyle change.
 
 ## SDML versions
 
@@ -15,7 +15,8 @@ The v3 record is per source MDL texture index. This is intentional: an MDL may c
 
 The client reads current style intensities through Xash3D FWGS render API v37:
 - `RenderGetParm(PARM_LIGHTSTYLEVALUE, styleId)` provides the current fixed-point intensity (256 is the normal/default scale).
-- When any referenced style intensity changes, the client recomposes that texture and calls `GL_CreateTexture` with `TF_UPDATE` to replace the existing engine texture data.
+- When any referenced style intensity changes, the client updates the material's composite texture with a fullscreen GPU pass into an FBO. Albedo and per-style light textures are sampled directly by GLSL; no per-pixel CPU composition or full texture upload is performed during animation.
+- Style planes and the composite use base-level filtering without mipmaps to avoid regenerating a full mip chain on every animated update. This trades some distant-texture filtering quality for more consistent update performance.
 - The model is still drawn through the original studio geometry path once. The client temporarily swaps the material's `mstudiotexture_t::index`, calls `StudioDrawPoints()`, then restores the original texture index. No extra geometry/lightmap draw pass is used by SDML v2/v3.
 
 SDML v3 requires a full style-aware SDHLRAD bake. The legacy `-mdllightcheap` approximation intentionally produces only style 0, so it cannot produce animated lightstyle layers.
@@ -36,9 +37,9 @@ This releases the BSPX-created engine texture objects, clears the client's light
 
 ## Current limitations
 
-- Xash3D FWGS OpenGL / render API v37 only.
+- Xash3D FWGS desktop OpenGL / render API v37 with GLSL 1.20 and framebuffer-object support. The GPU must expose at least one texture image unit for albedo plus one additional unit per baked lightstyle layer; materials exceeding the available unit count are skipped.
 - Animated lightstyles are available only for styles for which SDHLRAD actually exported an independent layer. Unbaked/unsupported styles cannot illuminate the model at runtime.
-- Lightstyle updates currently rebuild the complete affected baked texture when the style intensity changes; no separate shader/multitexture path is used.
+- The GPU FBO pass still shades the complete affected material texture when a referenced style changes, but avoids CPU pixel loops, full texture data uploads, and mip-chain regeneration. The studio mesh itself is still submitted only once.
 - Uses the original MDL ST UV channel, not an independent lightmap UV channel. Overlapping/mirrored UV islands can therefore blend their baked lighting.
 - The per-texture record layout already handles models with multiple separate MDL material textures (e.g. ten BMPs); it does not merge them into one texture.
 - Baked shading uses the model's default sequence pose; static props are the intended target.
