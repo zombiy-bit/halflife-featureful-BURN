@@ -1389,11 +1389,11 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			std::vector<unsigned char> blank(fullPixels * 4u, 0);
 			const bool hasAlpha = !data.alphaMask.empty() ||
 				(sourceTextures[ti].flags & STUDIO_NF_MASKED) != 0;
-			texFlags_t flags = TF_COLORMAP;
+			texFlags_t flags = (texFlags_t)(TF_COLORMAP | TF_NOMIPMAP);
 			if (hasAlpha)
 				flags = (texFlags_t)(flags | TF_HAS_ALPHA);
 			// Live style changes are frequent. Avoid regenerating a full mip chain
-			// for every FBO update; all style/albedo textures use base-level filtering.
+			// for every FBO update; use base-level filtering for the composite.
 
 			char outputName[256];
 			snprintf(outputName, sizeof(outputName), "*sdhl3_%04d_%02d", instanceId, ti);
