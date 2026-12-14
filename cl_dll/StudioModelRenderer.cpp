@@ -85,6 +85,8 @@ struct SDHLTModelLightmapV3PreparedLayer
 };
 struct SDHLTModelLightmapV3PreparedTexture
 {
+	std::vector<unsigned char> albedoRGB;
+	std::vector<unsigned char> output;
 	std::vector<SDHLTModelLightmapV3PreparedLayer> layers;
 };
 static std::map<int, std::map<int, SDHLTModelLightmapV2Record> > g_SDHLTModelLightmapV2Records;
@@ -785,7 +787,8 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			preparedInstance->second.find(ti) == preparedInstance->second.end())
 		{
 			const unsigned long long requiredBytes =
-				(unsigned long long)fullPixels * 3ull * (unsigned long long)data.layers.size();
+				(unsigned long long)fullPixels *
+				(3ull * (unsigned long long)data.layers.size() + 3ull + (unsigned long long)outputComponents);
 			if (requiredBytes > (unsigned long long)(SDHLT_MAX_PREPARED_STYLE_BYTES - g_SDHLTPreparedStyleBytes))
 			{
 				gEngfuncs.Con_DPrintf("SDHLT lightmaps: prepared style cache budget exceeded for instance %d texture %d\n",
@@ -794,6 +797,14 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			}
 
 			SDHLTModelLightmapV3PreparedTexture prepared;
+			prepared.albedoRGB.resize(fullPixels * 3u);
+			prepared.output.resize(fullPixels * outputComponents);
+			for (size_t p = 0; p < fullPixels; ++p)
+			{
+				const unsigned int albedoIndex = sourceIndices[p];
+				for (int channel = 0; channel < 3; ++channel)
+					prepared.albedoRGB[p * 3u + channel] = sourcePalette[albedoIndex * 3u + channel];
+			}
 			bool preparedValid = true;
 			for (std::map<unsigned int, SDHLTModelLightmapV3Layer>::const_iterator layerIt = data.layers.begin();
 				layerIt != data.layers.end(); ++layerIt)
@@ -877,10 +888,8 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			preparedIt->second.layers.size() != currentScales.size())
 			continue;
 
-		// GL_CreateTexture consumes RGB when TF_HAS_ALPHA is clear and RGBA
-		// when it is set. Do not pass a 4-byte buffer with an RGB format:
-		// that shifts every subsequent texel and produces coloured pixel noise.
-		std::vector<unsigned char> output(fullPixels * outputComponents, 0);
+		// Reuse the cached output allocation; only its pixel values change per style frame.
+		std::vector<unsigned char>& output = preparedIt->second.output;
 		for (size_t p = 0; p < fullPixels; ++p)
 		{
 			unsigned int light[3] = { 0, 0, 0 };
@@ -899,10 +908,9 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 				}
 			}
 
-			const unsigned int albedoIndex = sourceIndices[p];
 			for (int channel = 0; channel < 3; ++channel)
 			{
-				const unsigned int albedo = sourcePalette[albedoIndex * 3u + channel];
+				const unsigned int albedo = preparedIt->second.albedoRGB[p * 3u + channel];
 				output[p * outputComponents + channel] =
 					(unsigned char)((albedo * light[channel] + 127u) / 255u);
 			}
