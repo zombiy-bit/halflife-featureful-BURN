@@ -1262,9 +1262,9 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader,
 				continue;
 			}
 
-			const unsigned int rowsPerFrame = 64u;
+			const unsigned int rowsPerBatch = SDHLT_PrepareRowsPerBatch(data.textureWidth, data.textureHeight);
 			const unsigned int endRow = (unsigned int)qmin((int)data.textureHeight,
-				(int)prepared.pendingNextRow + (int)rowsPerFrame);
+				(int)prepared.pendingNextRow + (int)rowsPerBatch);
 			for (unsigned int y = prepared.pendingNextRow; y < endRow; ++y)
 			for (unsigned int x = 0; x < data.textureWidth; ++x)
 			{
