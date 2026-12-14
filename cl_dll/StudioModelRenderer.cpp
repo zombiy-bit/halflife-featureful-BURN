@@ -79,8 +79,19 @@ struct SDHLTModelLightmapV3Record
 	std::vector<unsigned char> alphaMask;
 	std::map<unsigned int, SDHLTModelLightmapV3Layer> layers;
 };
+struct SDHLTModelLightmapV3PreparedLayer
+{
+	std::vector<unsigned char> rgb;
+};
+struct SDHLTModelLightmapV3PreparedTexture
+{
+	std::vector<SDHLTModelLightmapV3PreparedLayer> layers;
+};
 static std::map<int, std::map<int, SDHLTModelLightmapV2Record> > g_SDHLTModelLightmapV2Records;
 static std::map<int, std::map<int, SDHLTModelLightmapV3Record> > g_SDHLTModelLightmapV3Records;
+static std::map<int, std::map<int, SDHLTModelLightmapV3PreparedTexture> > g_SDHLTPreparedStyleTextures;
+static size_t g_SDHLTPreparedStyleBytes = 0;
+static const size_t SDHLT_MAX_PREPARED_STYLE_BYTES = 256u * 1024u * 1024u;
 static std::map<int, std::map<int, std::vector<int> > > g_SDHLTLastStyleValues;
 static std::map<int, std::map<int, int> > g_SDHLTBakedTextureIndices;
 static std::map<int, std::vector<unsigned int> > g_SDHLTOwnedBakedTextures;
@@ -129,6 +140,8 @@ static void SDHLT_ClearModelLightmapState()
 	g_SDHLTBakedTextureIndices.clear();
 	g_SDHLTModelLightmapV2Records.clear();
 	g_SDHLTModelLightmapV3Records.clear();
+	g_SDHLTPreparedStyleTextures.clear();
+	g_SDHLTPreparedStyleBytes = 0;
 	g_SDHLTLastStyleValues.clear();
 	g_SDHLTModelLightmapRecords.clear();
 	g_SDHLTModelLightmapAssets.clear();
@@ -740,6 +753,8 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			previousScales->second == currentScales)
 			continue;
 
+		// GoldSrc studio textures are indexed pixels immediately followed by
+		// 256 RGB palette entries (there is no palette-count word here).
 		const unsigned long long sourceOffset = (unsigned int)sourceTextures[ti].index;
 		const unsigned long long sourceEnd = sourceOffset + (unsigned long long)fullPixels + 768ull;
 		if (sourceTextures[ti].index <= 0 || sourceEnd > (unsigned long long)sourceHeader->length)
@@ -751,6 +766,8 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 		const unsigned char* sourcePalette = sourceIndices + fullPixels;
 
 		const size_t textureBytes = fullPixels * 4u;
+		const bool hasAlpha = !data.alphaMask.empty();
+		const size_t outputComponents = hasAlpha ? 4u : 3u;
 		const bool isNewTexture = existingTexture == g_SDHLTBakedTextureIndices[instanceId].end();
 		if (isNewTexture && textureBytes > SDHLT_MAX_BAKED_TEXTURE_BYTES - g_SDHLTBakedTextureBytes)
 		{
@@ -759,108 +776,150 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			continue;
 		}
 
-		// Compose directly into the final RGBA buffer. Decode one indexed
-		// style plane at a time instead of keeping a full RGB copy of every
-		// plane in memory; this bounds peak temporary memory on large MDLs.
-		std::vector<unsigned char> rgba(fullPixels * 4u, 0);
-		for (size_t p = 0; p < fullPixels; ++p)
-			rgba[p * 4u + 3u] = 255;
-
-		bool layerDataValid = true;
-		for (std::map<unsigned int, SDHLTModelLightmapV3Layer>::const_iterator layerIt = data.layers.begin();
-			layerIt != data.layers.end(); ++layerIt)
+		// Prepare bilinearly sampled lightstyle layers once per material.
+		// Animated frames only multiply these compact RGB planes by the
+		// current style values and upload the resulting texture.
+		std::map<int, std::map<int, SDHLTModelLightmapV3PreparedTexture> >::iterator preparedInstance =
+			g_SDHLTPreparedStyleTextures.find(instanceId);
+		if (preparedInstance == g_SDHLTPreparedStyleTextures.end() ||
+			preparedInstance->second.find(ti) == preparedInstance->second.end())
 		{
-			const SDHLTModelLightmapV3Layer& layer = layerIt->second;
-			std::vector<unsigned char> sampleIndices;
-			if (layer.mask.size() != (samplePixels + 7u) / 8u ||
-				!SDHLT_UnpackStyleIndices(layer, sampleIndices, samplePixels))
+			const unsigned long long requiredBytes =
+				(unsigned long long)fullPixels * 3ull * (unsigned long long)data.layers.size();
+			if (requiredBytes > (unsigned long long)(SDHLT_MAX_PREPARED_STYLE_BYTES - g_SDHLTPreparedStyleBytes))
 			{
-				layerDataValid = false;
-				break;
+				gEngfuncs.Con_DPrintf("SDHLT lightmaps: prepared style cache budget exceeded for instance %d texture %d\n",
+					instanceId, ti);
+				continue;
 			}
 
-			const int styleScaleValue = (int)g_SDHLTRenderAPI->RenderGetParm(PARM_LIGHTSTYLEVALUE, (int)layerIt->first);
-			const float styleScale = (float)(styleScaleValue < 0 ? 0 : styleScaleValue) / 256.0f;
-			for (unsigned int y = 0; y < data.textureHeight; ++y)
-			for (unsigned int x = 0; x < data.textureWidth; ++x)
+			SDHLTModelLightmapV3PreparedTexture prepared;
+			bool preparedValid = true;
+			for (std::map<unsigned int, SDHLTModelLightmapV3Layer>::const_iterator layerIt = data.layers.begin();
+				layerIt != data.layers.end(); ++layerIt)
 			{
-				const float sx = ((x + 0.5f) * data.sampleWidth / data.textureWidth) - 0.5f;
-				const float sy = ((y + 0.5f) * data.sampleHeight / data.textureHeight) - 0.5f;
-				int x0 = (int)floor(sx);
-				int y0 = (int)floor(sy);
-				float fx = sx - x0;
-				float fy = sy - y0;
-				int x1, y1;
-				unsigned int sample[4];
-				float weights[4], coverage = 0.0f;
-				const size_t dst = ((size_t)y * data.textureWidth + x);
-				if (x0 < 0) { x0 = 0; fx = 0.0f; }
-				if (y0 < 0) { y0 = 0; fy = 0.0f; }
-				x1 = x0 + 1; y1 = y0 + 1;
-				if (x1 >= (int)data.sampleWidth) x1 = (int)data.sampleWidth - 1;
-				if (y1 >= (int)data.sampleHeight) y1 = (int)data.sampleHeight - 1;
-				sample[0] = (unsigned int)y0 * data.sampleWidth + x0;
-				sample[1] = (unsigned int)y0 * data.sampleWidth + x1;
-				sample[2] = (unsigned int)y1 * data.sampleWidth + x0;
-				sample[3] = (unsigned int)y1 * data.sampleWidth + x1;
-				weights[0] = (1.0f - fx) * (1.0f - fy);
-				weights[1] = fx * (1.0f - fy);
-				weights[2] = (1.0f - fx) * fy;
-				weights[3] = fx * fy;
-				for (int n = 0; n < 4; ++n)
+				const SDHLTModelLightmapV3Layer& layer = layerIt->second;
+				std::vector<unsigned char> sampleIndices;
+				if (layer.mask.size() != (samplePixels + 7u) / 8u ||
+					!SDHLT_UnpackStyleIndices(layer, sampleIndices, samplePixels))
 				{
-					if (layer.mask[sample[n] >> 3] & (1u << (sample[n] & 7u)))
-						coverage += weights[n];
+					preparedValid = false;
+					break;
 				}
-				if (coverage <= 0.000001f)
-					continue;
-				for (int channel = 0; channel < 3; ++channel)
+
+				SDHLTModelLightmapV3PreparedLayer preparedLayer;
+				preparedLayer.rgb.assign(fullPixels * 3u, 0);
+				for (unsigned int y = 0; y < data.textureHeight; ++y)
+				for (unsigned int x = 0; x < data.textureWidth; ++x)
 				{
-					float value = 0.0f;
+					const float sx = ((x + 0.5f) * data.sampleWidth / data.textureWidth) - 0.5f;
+					const float sy = ((y + 0.5f) * data.sampleHeight / data.textureHeight) - 0.5f;
+					int x0 = (int)floor(sx);
+					int y0 = (int)floor(sy);
+					float fx = sx - x0;
+					float fy = sy - y0;
+					int x1, y1;
+					unsigned int sample[4];
+					float weights[4], coverage = 0.0f;
+					const size_t dst = (size_t)y * data.textureWidth + x;
+					if (x0 < 0) { x0 = 0; fx = 0.0f; }
+					if (y0 < 0) { y0 = 0; fy = 0.0f; }
+					x1 = x0 + 1; y1 = y0 + 1;
+					if (x1 >= (int)data.sampleWidth) x1 = (int)data.sampleWidth - 1;
+					if (y1 >= (int)data.sampleHeight) y1 = (int)data.sampleHeight - 1;
+					sample[0] = (unsigned int)y0 * data.sampleWidth + x0;
+					sample[1] = (unsigned int)y0 * data.sampleWidth + x1;
+					sample[2] = (unsigned int)y1 * data.sampleWidth + x0;
+					sample[3] = (unsigned int)y1 * data.sampleWidth + x1;
+					weights[0] = (1.0f - fx) * (1.0f - fy);
+					weights[1] = fx * (1.0f - fy);
+					weights[2] = (1.0f - fx) * fy;
+					weights[3] = fx * fy;
 					for (int n = 0; n < 4; ++n)
 					{
 						if (layer.mask[sample[n] >> 3] & (1u << (sample[n] & 7u)))
-						{
-							const unsigned int paletteIndex = sampleIndices[sample[n]];
-							value += layer.palette[paletteIndex * 3u + channel] * weights[n];
-						}
+							coverage += weights[n];
 					}
-					value = value / coverage * styleScale;
-					if (value < 0.0f) value = 0.0f;
-					unsigned int add = (unsigned int)(value + 0.5f);
-					unsigned int total = rgba[dst * 4u + channel] + add;
-					rgba[dst * 4u + channel] = (unsigned char)(total > 255u ? 255u : total);
+					if (coverage <= 0.000001f)
+						continue;
+					for (int channel = 0; channel < 3; ++channel)
+					{
+						float value = 0.0f;
+						for (int n = 0; n < 4; ++n)
+						{
+							if (layer.mask[sample[n] >> 3] & (1u << (sample[n] & 7u)))
+							{
+								const unsigned int paletteIndex = sampleIndices[sample[n]];
+								value += layer.palette[paletteIndex * 3u + channel] * weights[n];
+							}
+						}
+						value = value / coverage;
+						if (value < 0.0f) value = 0.0f;
+						if (value > 255.0f) value = 255.0f;
+						preparedLayer.rgb[dst * 3u + channel] = (unsigned char)(value + 0.5f);
+					}
 				}
+				prepared.layers.push_back(preparedLayer);
 			}
-		}
-		if (!layerDataValid)
-		{
-			gEngfuncs.Con_DPrintf("SDHLT lightmaps: malformed style layer data for instance %d texture %d\n", instanceId, ti);
-			continue;
+			if (!preparedValid || prepared.layers.size() != data.layers.size())
+			{
+				gEngfuncs.Con_DPrintf("SDHLT lightmaps: malformed style layer data for instance %d texture %d\n",
+					instanceId, ti);
+				continue;
+			}
+			g_SDHLTPreparedStyleBytes += (size_t)requiredBytes;
+			g_SDHLTPreparedStyleTextures[instanceId][ti] = prepared;
 		}
 
+		std::map<int, SDHLTModelLightmapV3PreparedTexture>::const_iterator preparedIt =
+			g_SDHLTPreparedStyleTextures[instanceId].find(ti);
+		if (preparedIt == g_SDHLTPreparedStyleTextures[instanceId].end() ||
+			preparedIt->second.layers.size() != currentScales.size())
+			continue;
+
+		// GL_CreateTexture consumes RGB when TF_HAS_ALPHA is clear and RGBA
+		// when it is set. Do not pass a 4-byte buffer with an RGB format:
+		// that shifts every subsequent texel and produces coloured pixel noise.
+		std::vector<unsigned char> output(fullPixels * outputComponents, 0);
 		for (size_t p = 0; p < fullPixels; ++p)
 		{
+			unsigned int light[3] = { 0, 0, 0 };
+			for (size_t layerIndex = 0; layerIndex < preparedIt->second.layers.size(); ++layerIndex)
+			{
+				const int scale = currentScales[layerIndex];
+				if (scale <= 0)
+					continue;
+				const std::vector<unsigned char>& layerRGB = preparedIt->second.layers[layerIndex].rgb;
+				for (int channel = 0; channel < 3; ++channel)
+				{
+					const unsigned int add =
+						((unsigned int)layerRGB[p * 3u + channel] * (unsigned int)scale + 128u) / 256u;
+					const unsigned int total = light[channel] + add;
+					light[channel] = total > 255u ? 255u : total;
+				}
+			}
+
 			const unsigned int albedoIndex = sourceIndices[p];
 			for (int channel = 0; channel < 3; ++channel)
 			{
 				const unsigned int albedo = sourcePalette[albedoIndex * 3u + channel];
-				rgba[p * 4u + channel] = (unsigned char)((albedo * rgba[p * 4u + channel] + 127u) / 255u);
+				output[p * outputComponents + channel] =
+					(unsigned char)((albedo * light[channel] + 127u) / 255u);
 			}
-			if (!data.alphaMask.empty() &&
-				(data.alphaMask[p >> 3] & (1u << (p & 7u))) == 0)
-				rgba[p * 4u + 3u] = 0;
+			if (hasAlpha)
+				output[p * 4u + 3u] =
+					(data.alphaMask[p >> 3] & (1u << (p & 7u))) ? 255u : 0u;
 		}
 
 		char name[256];
 		snprintf(name, sizeof(name), "*sdhl3_%04d_%02d", instanceId, ti);
 		texFlags_t flags = TF_COLORMAP;
-		if (!data.alphaMask.empty())
+		if (hasAlpha)
 			flags = (texFlags_t)(flags | TF_HAS_ALPHA);
 		if (!isNewTexture)
 			flags = (texFlags_t)(flags | TF_UPDATE);
 		const int tex = g_SDHLTRenderAPI->GL_CreateTexture(name,
-			(int)data.textureWidth, (int)data.textureHeight, &rgba[0], flags);
+			(int)data.textureWidth, (int)data.textureHeight, &output[0], flags);
 		if (tex > 0)
 		{
 			if (isNewTexture)
@@ -920,14 +979,16 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
 		}
 		std::vector<unsigned char> indices;
 		if(!SDHLT_UnpackBakedIndices(data,indices,pixels)) continue;
-		std::vector<unsigned char> rgba(pixels*4u,255);
+		const bool hasAlpha = !data.alphaMask.empty();
+		const size_t outputComponents = hasAlpha ? 4u : 3u;
+		std::vector<unsigned char> rgba(pixels * outputComponents, 255);
 		for(size_t p=0;p<pixels;++p)
 		{
 			const unsigned int pi=indices[p];
-			rgba[p*4+0]=data.bakedPalette[pi*3+0];
-			rgba[p*4+1]=data.bakedPalette[pi*3+1];
-			rgba[p*4+2]=data.bakedPalette[pi*3+2];
-			if(!data.alphaMask.empty()&&(data.alphaMask[p>>3]&(1u<<(p&7u)))==0) rgba[p*4+3]=0;
+			rgba[p*outputComponents+0]=data.bakedPalette[pi*3+0];
+			rgba[p*outputComponents+1]=data.bakedPalette[pi*3+1];
+			rgba[p*outputComponents+2]=data.bakedPalette[pi*3+2];
+			if(hasAlpha && (data.alphaMask[p>>3]&(1u<<(p&7u)))==0) rgba[p*4+3]=0;
 		}
 		char name[256];
 		// Texture names must fit Xash3D's fixed texture-name table. We free
@@ -936,7 +997,7 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader)
 		// Match the normal studio texture's repeat addressing. Only mark alpha
 		// when the source MDL material carries a transparent-index mask.
 		texFlags_t flags=TF_COLORMAP;
-		if(!data.alphaMask.empty()) flags=(texFlags_t)(flags|TF_HAS_ALPHA);
+		if(hasAlpha) flags=(texFlags_t)(flags|TF_HAS_ALPHA);
 		const int tex=g_SDHLTRenderAPI->GL_CreateTexture(name,(int)data.textureWidth,(int)data.textureHeight,&rgba[0],flags);
 		if(tex>0)
 		{
