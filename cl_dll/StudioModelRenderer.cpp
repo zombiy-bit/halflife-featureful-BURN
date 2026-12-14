@@ -109,8 +109,14 @@ struct SDHLTModelLightmapV3PreparedTexture
 	unsigned int pendingNextRow;
 	std::vector<unsigned char> pendingSampleIndices;
 	std::vector<unsigned char> pendingPixels;
+	bool albedoPending;
+	bool albedoReady;
+	unsigned int pendingAlbedoNextRow;
+	std::vector<unsigned char> pendingAlbedoIndices;
+	std::vector<unsigned char> pendingAlbedoPixels;
 	SDHLTModelLightmapV3PreparedTexture()
-		: pending(false), failed(false), pendingStyleId(0), pendingNextRow(0)
+		: pending(false), failed(false), pendingStyleId(0), pendingNextRow(0),
+		  albedoPending(false), albedoReady(false), pendingAlbedoNextRow(0)
 	{
 	}
 };
@@ -1154,14 +1160,14 @@ static bool SDHLT_RenderGPUStyleComposite(
 }
 
 static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
-	const SDHLTModelLightmapV3Record& data)
+	const SDHLTModelLightmapV3Record& data,
+	SDHLTModelLightmapV3PreparedTexture& prepared, int frameCount)
 {
 	std::map<int, int>::const_iterator existing = g_SDHLTAlbedoAtlasIndices[instanceId].find(textureIndex);
 	if (existing != g_SDHLTAlbedoAtlasIndices[instanceId].end())
 		return existing->second;
 	if (!data.hasAtlasAlbedo || data.albedoPalette.size() != 768u ||
-		!g_SDHLTRenderAPI || !g_SDHLTRenderAPI->GL_CreateTexture ||
-		!g_SDHLTRenderAPI->GL_FreeTexture)
+		!g_SDHLTRenderAPI || !g_SDHLTRenderAPI->GL_CreateTexture)
 		return 0;
 
 	const size_t pixels = (size_t)data.textureWidth * data.textureHeight;
@@ -1176,25 +1182,46 @@ static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
 		return 0;
 	}
 
-	SDHLTModelLightmapV3Layer encoded;
-	encoded.encoding = data.albedoEncoding;
-	encoded.palette = data.albedoPalette;
-	encoded.indices = data.albedoIndices;
-	std::vector<unsigned char> unpacked;
-	if (!SDHLT_UnpackStyleIndices(encoded, unpacked, pixels))
+	if (!prepared.albedoPending && !prepared.albedoReady)
+	{
+		SDHLTModelLightmapV3Layer encoded;
+		encoded.encoding = data.albedoEncoding;
+		encoded.palette = data.albedoPalette;
+		encoded.indices = data.albedoIndices;
+		if (!SDHLT_UnpackStyleIndices(encoded, prepared.pendingAlbedoIndices, pixels))
+			return 0;
+		prepared.pendingAlbedoPixels.assign(pixels * 4u, 255u);
+		prepared.pendingAlbedoNextRow = 0;
+		prepared.albedoPending = true;
+	}
+
+	if (!prepared.albedoPending)
+		return 0;
+	if (g_SDHLTLastPrepareFrame == frameCount)
 		return 0;
 
-	std::vector<unsigned char> rgba(pixels * 4u, 255u);
-	for (size_t pixel = 0; pixel < pixels; ++pixel)
+	const unsigned int rowsPerFrame = 64u;
+	const unsigned int endRow = (unsigned int)qmin((int)data.textureHeight,
+		(int)prepared.pendingAlbedoNextRow + (int)rowsPerFrame);
+	for (unsigned int y = prepared.pendingAlbedoNextRow; y < endRow; ++y)
 	{
-		const unsigned int paletteIndex = unpacked[pixel];
-		rgba[pixel * 4u + 0u] = data.albedoPalette[paletteIndex * 3u + 0u];
-		rgba[pixel * 4u + 1u] = data.albedoPalette[paletteIndex * 3u + 1u];
-		rgba[pixel * 4u + 2u] = data.albedoPalette[paletteIndex * 3u + 2u];
-		if (!data.alphaMask.empty() &&
-			!(data.alphaMask[pixel >> 3] & (1u << (pixel & 7u))))
-			rgba[pixel * 4u + 3u] = 0u;
+		const size_t rowStart = (size_t)y * data.textureWidth;
+		for (unsigned int x = 0; x < data.textureWidth; ++x)
+		{
+			const size_t pixel = rowStart + x;
+			const unsigned int paletteIndex = prepared.pendingAlbedoIndices[pixel];
+			prepared.pendingAlbedoPixels[pixel * 4u + 0u] = data.albedoPalette[paletteIndex * 3u + 0u];
+			prepared.pendingAlbedoPixels[pixel * 4u + 1u] = data.albedoPalette[paletteIndex * 3u + 1u];
+			prepared.pendingAlbedoPixels[pixel * 4u + 2u] = data.albedoPalette[paletteIndex * 3u + 2u];
+			if (!data.alphaMask.empty() &&
+				!(data.alphaMask[pixel >> 3] & (1u << (pixel & 7u))))
+				prepared.pendingAlbedoPixels[pixel * 4u + 3u] = 0u;
+		}
 	}
+	prepared.pendingAlbedoNextRow = endRow;
+	g_SDHLTLastPrepareFrame = frameCount;
+	if (prepared.pendingAlbedoNextRow < data.textureHeight)
+		return 0;
 
 	char atlasName[256];
 	snprintf(atlasName, sizeof(atlasName), "*sdhl4_albedo_%04d_%02d", instanceId, textureIndex);
@@ -1202,13 +1229,23 @@ static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
 	if (!data.alphaMask.empty())
 		flags = (texFlags_t)(flags | TF_HAS_ALPHA);
 	const int atlasTexture = g_SDHLTRenderAPI->GL_CreateTexture(
-		atlasName, (int)data.textureWidth, (int)data.textureHeight, &rgba[0], flags);
+		atlasName, (int)data.textureWidth, (int)data.textureHeight,
+		&prepared.pendingAlbedoPixels[0], flags);
 	if (atlasTexture <= 0)
+	{
+		prepared.albedoPending = false;
+		prepared.pendingAlbedoIndices.clear();
+		prepared.pendingAlbedoPixels.clear();
 		return 0;
+	}
 
 	g_SDHLTAlbedoAtlasIndices[instanceId][textureIndex] = atlasTexture;
 	g_SDHLTOwnedBakedTextures[instanceId].push_back((unsigned int)atlasTexture);
 	g_SDHLTBakedTextureBytes += pixels * 4u;
+	prepared.albedoPending = false;
+	prepared.albedoReady = true;
+	prepared.pendingAlbedoIndices.clear();
+	prepared.pendingAlbedoPixels.clear();
 	return atlasTexture;
 }
 
@@ -1274,8 +1311,9 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			continue;
 		}
 
+		SDHLTModelLightmapV3PreparedTexture& prepared = g_SDHLTPreparedStyleTextures[instanceId][ti];
 		const int sourceTexture = data.hasAtlasAlbedo ?
-			SDHLT_CreateAlbedoAtlasTexture(instanceId, ti, data) : sourceTextures[ti].index;
+			SDHLT_CreateAlbedoAtlasTexture(instanceId, ti, data, prepared, frameCount) : sourceTextures[ti].index;
 		if (sourceTexture <= 0)
 			continue;
 
@@ -1303,7 +1341,6 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			previousScales->second == currentScales)
 			continue;
 
-		SDHLTModelLightmapV3PreparedTexture& prepared = g_SDHLTPreparedStyleTextures[instanceId][ti];
 		const unsigned long long layerBytes = (unsigned long long)fullPixels * 4ull;
 		const size_t remainingLayers = data.layers.size() > prepared.layers.size() ?
 			data.layers.size() - prepared.layers.size() : 0u;
