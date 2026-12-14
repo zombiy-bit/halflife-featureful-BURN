@@ -399,10 +399,6 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
 		size_t v2Cursor = 12;
 		const size_t v2HeaderBytes = 16u * 4u;
-	{
-		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
-		size_t v2Cursor = 12;
-		const size_t v2HeaderBytes = 16u * 4u;
 		gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v2 declares %u embedded texture records\n", recordCount);
 		unsigned long long acceptedV2PayloadBytes = 0;
 		if (recordCount <= 131072)
