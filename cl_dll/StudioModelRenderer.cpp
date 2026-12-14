@@ -757,13 +757,16 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			continue;
 		}
 
-		// Accumulate the live style-weighted lightmap into a compact RGB buffer.
-		// Values are saturated as they are added, matching GoldSrc lightmap sums.
-		std::vector<unsigned char> combined(fullPixels * 3u, 0);
-		size_t scaleIndex = 0;
+		// Compose directly into the final RGBA buffer. Decode one indexed
+		// style plane at a time instead of keeping a full RGB copy of every
+		// plane in memory; this bounds peak temporary memory on large MDLs.
+		std::vector<unsigned char> rgba(fullPixels * 4u, 0);
+		for (size_t p = 0; p < fullPixels; ++p)
+			rgba[p * 4u + 3u] = 255;
+
 		bool layerDataValid = true;
 		for (std::map<unsigned int, SDHLTModelLightmapV3Layer>::const_iterator layerIt = data.layers.begin();
-			layerIt != data.layers.end(); ++layerIt, ++scaleIndex)
+			layerIt != data.layers.end(); ++layerIt)
 		{
 			const SDHLTModelLightmapV3Layer& layer = layerIt->second;
 			std::vector<unsigned char> sampleIndices;
@@ -773,16 +776,9 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 				layerDataValid = false;
 				break;
 			}
-			std::vector<unsigned char> sampleRGB(samplePixels * 3u, 0);
-			for (size_t p = 0; p < samplePixels; ++p)
-			{
-				const unsigned int paletteIndex = sampleIndices[p];
-				sampleRGB[p * 3u + 0] = layer.palette[paletteIndex * 3u + 0];
-				sampleRGB[p * 3u + 1] = layer.palette[paletteIndex * 3u + 1];
-				sampleRGB[p * 3u + 2] = layer.palette[paletteIndex * 3u + 2];
-			}
 
-			const float styleScale = (float)currentScales[scaleIndex] / 256.0f;
+			const int styleScaleValue = (int)g_SDHLTRenderAPI->RenderGetParm(PARM_LIGHTSTYLEVALUE, (int)layerIt->first);
+			const float styleScale = (float)(styleScaleValue < 0 ? 0 : styleScaleValue) / 256.0f;
 			for (unsigned int y = 0; y < data.textureHeight; ++y)
 			for (unsigned int x = 0; x < data.textureWidth; ++x)
 			{
@@ -822,30 +818,32 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 					for (int n = 0; n < 4; ++n)
 					{
 						if (layer.mask[sample[n] >> 3] & (1u << (sample[n] & 7u)))
-							value += sampleRGB[sample[n] * 3u + channel] * weights[n];
+						{
+							const unsigned int paletteIndex = sampleIndices[sample[n]];
+							value += layer.palette[paletteIndex * 3u + channel] * weights[n];
+						}
 					}
 					value = value / coverage * styleScale;
 					if (value < 0.0f) value = 0.0f;
 					unsigned int add = (unsigned int)(value + 0.5f);
-					unsigned int total = combined[dst * 3u + channel] + add;
-					combined[dst * 3u + channel] = (unsigned char)(total > 255u ? 255u : total);
+					unsigned int total = rgba[dst * 4u + channel] + add;
+					rgba[dst * 4u + channel] = (unsigned char)(total > 255u ? 255u : total);
 				}
 			}
 		}
 		if (!layerDataValid)
 		{
-			gEngfuncs.Con_DPrintf("SDHLT lightmaps: malformed style layer data for instance %d texture %d\n", instanceId, ti);
+			gEngfuncs.Con_DPrintf("SDHLT lightmaps: malformed style layer data for instance %d texture %d\\n", instanceId, ti);
 			continue;
 		}
 
-		std::vector<unsigned char> rgba(fullPixels * 4u, 255);
 		for (size_t p = 0; p < fullPixels; ++p)
 		{
 			const unsigned int albedoIndex = sourceIndices[p];
 			for (int channel = 0; channel < 3; ++channel)
 			{
 				const unsigned int albedo = sourcePalette[albedoIndex * 3u + channel];
-				rgba[p * 4u + channel] = (unsigned char)((albedo * combined[p * 3u + channel] + 127u) / 255u);
+				rgba[p * 4u + channel] = (unsigned char)((albedo * rgba[p * 4u + channel] + 127u) / 255u);
 			}
 			if (!data.alphaMask.empty() &&
 				(data.alphaMask[p >> 3] & (1u << (p & 7u))) == 0)
