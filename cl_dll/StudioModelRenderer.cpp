@@ -397,6 +397,7 @@ static void SDHLT_LoadModelLightmapRecords(int frameCount)
 	}
 	else if (formatVersion == 2)
 	{
+		unsigned int v2ValidRecords = 0;
 		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
 		size_t v2Cursor = 12;
 		const size_t v2HeaderBytes = 16u * 4u;
