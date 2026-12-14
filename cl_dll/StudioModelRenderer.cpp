@@ -833,7 +833,7 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 		}
 		if (!layerDataValid)
 		{
-			gEngfuncs.Con_DPrintf("SDHLT lightmaps: malformed style layer data for instance %d texture %d\\n", instanceId, ti);
+			gEngfuncs.Con_DPrintf("SDHLT lightmaps: malformed style layer data for instance %d texture %d\n", instanceId, ti);
 			continue;
 		}
 
