@@ -1527,19 +1527,18 @@ static bool SDHLT_CreateStyleBakedTextures(int instanceId, studiohdr_t* sourceHe
 			previousScales->second == currentScales)
 			continue;
 
+		SDHLTModelLightmapV3PreparedTexture& prepared = g_SDHLTPreparedStyleTextures[instanceId][ti];
 		const unsigned long long layerBytes = (unsigned long long)fullPixels * 4ull;
-		const unsigned long long requiredBytes = layerBytes * data.layers.size() +
+		const size_t remainingLayers = data.layers.size() > prepared.layers.size() ?
+			data.layers.size() - prepared.layers.size() : 0u;
+		const unsigned long long requiredBytes = layerBytes * remainingLayers +
 			(isNewOutput ? layerBytes : 0ull);
 		if (requiredBytes > (unsigned long long)(SDHLT_MAX_BAKED_TEXTURE_BYTES - g_SDHLTBakedTextureBytes))
 		{
-			if (g_SDHLTPreparedStyleTextures[instanceId].find(ti) ==
-				g_SDHLTPreparedStyleTextures[instanceId].end())
-				gEngfuncs.Con_Printf("SDHLT lightmaps: GPU style textures exceed the 512 MiB texture budget; instance %d texture %d skipped\n",
-					instanceId, ti);
+			gEngfuncs.Con_Printf("SDHLT lightmaps: GPU style textures exceed the 512 MiB texture budget; instance %d texture %d skipped\n",
+				instanceId, ti);
 			continue;
 		}
-
-		SDHLTModelLightmapV3PreparedTexture& prepared = g_SDHLTPreparedStyleTextures[instanceId][ti];
 		if (prepared.failed)
 			continue;
 		if (prepared.layers.size() < data.layers.size())
@@ -3621,7 +3620,7 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 	}
 	if (g_SDHLTModelLightmapV3Records.find(id) != g_SDHLTModelLightmapV3Records.end())
 	{
-		if (!SDHLT_CreateStyleBakedTextures(id, (studiohdr_t*)m_pStudioHeader)) return false;
+		if (!SDHLT_CreateStyleBakedTextures(id, (studiohdr_t*)m_pStudioHeader, m_nFrameCount)) return false;
 	}
 	else
 	{
