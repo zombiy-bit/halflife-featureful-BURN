@@ -47,6 +47,6 @@ This releases the BSPX-created engine texture objects, clears the client's parse
 - Only styles exported by SDHLRAD can affect the model at runtime.
 - The FBO pass redraws the complete material atlas when a referenced style changes. The model geometry itself is still submitted once.
 - BSPX loading begins before the first tagged model draw, but reading the BSP file itself remains synchronous and may still cause a short stall.
-- UV charting preserves the source UV parameterization and separates disconnected/overlapping source charts. It is not a new geometric unwrap for arbitrary curved surfaces.
+- UV charting preserves the source UV parameterization and separates disconnected/overlapping source charts. A strongly stretched source material UV can therefore stretch the corresponding lightmap chart too. This is not a new geometric unwrap for arbitrary curved surfaces; removing that dependency requires a geometry-derived unwrap and resampling the original albedo into the new layout.
 - Baked shading uses the model's default sequence pose; static props are the intended target.
 - **SDML v4 is required.** Old test BSPs using helper MDLs or SDML v2/v3 must be recompiled with the v4 compiler.
