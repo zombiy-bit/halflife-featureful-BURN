@@ -220,4 +220,6 @@ public:
 	int m_nCachedFrameCount;
 };
 
+void SDHLT_FrameUpdate(double time);
+
 #endif // STUDIOMODELRENDERER_H
