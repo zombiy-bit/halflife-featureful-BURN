@@ -13,7 +13,7 @@ For each material, SDHLRAD:
 - Bakes one indexed RGB light plane and coverage mask for each exported GoldSrc lightstyle.
 - Exports a remap table from each source MDL command-vertex S/T byte offset to its packed atlas UV.
 
-The client temporarily changes that material's texture index and dimensions, patches the recorded command-vertex S/T pairs, calls the normal `StudioDrawPoints()` once, and restores the original texture metadata and UV bytes immediately afterwards. No helper MDL, `.res` entry, extra geometry pass, or CPU-precombined diffuse texture is used.
+The client temporarily changes the material's texture index, dimensions and complete 32-bit flags word, patches the recorded command-vertex S/T pairs, and submits all bodyparts through the normal `StudioDrawPoints()` path. It then restores the original texture metadata, complete flags word and UV bytes. Before patching, the SDK validates that every remap offset is an actual S/T field in a terminated MDL GL-command stream and rejects duplicate or unsafe entries. No helper MDL, `.res` entry, extra geometry pass, or CPU-precombined diffuse texture is used.
 
 ## Live lightstyles
 
@@ -33,7 +33,7 @@ The compiler adds `sdhlt_mdl_lightmap` to each baked entity. The server stores t
 
 ## Recompiling a map with the same name
 
-A changed BSP path is detected automatically. A backwards client-time reset (including same-name map/demo restarts) and `HUD_Reset` also clear the old cache. For a replacement BSP loaded without a time reset, run:
+A changed BSP path is detected automatically. A backwards client-time reset, a change to the world-model/cache pointer, and `HUD_Reset` also clear the old cache, including same-name map restarts. For a replacement BSP loaded without any of those signals, run:
 
 ```
 sdhlt_reload_lightmaps
