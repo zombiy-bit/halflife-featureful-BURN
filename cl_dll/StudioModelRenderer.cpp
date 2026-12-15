@@ -268,10 +268,21 @@ static bool SDHLT_TakePrepareBudget(int frameCount)
 
 static unsigned int SDHLT_PrepareRowsPerBatch(unsigned int textureWidth, unsigned int textureHeight)
 {
-	if (!textureWidth)
+	if (!textureWidth || !textureHeight)
 		return 1u;
+
 	const unsigned int rows = 262144u / textureWidth;
-	return qmax(1u, qmin(textureHeight, rows));
+	if (rows == 0u)
+		return 1u;
+	return rows < textureHeight ? rows : textureHeight;
+}
+
+static unsigned int SDHLT_PrepareBatchEnd(
+	unsigned int firstRow, unsigned int rows, unsigned int textureHeight)
+{
+	if (firstRow >= textureHeight || rows >= textureHeight - firstRow)
+		return textureHeight;
+	return firstRow + rows;
 }
 
 static void SDHLT_ClearModelLightmapState()
@@ -1076,8 +1087,8 @@ static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
 		return 0;
 
 	const unsigned int rowsPerBatch = SDHLT_PrepareRowsPerBatch(data.textureWidth, data.textureHeight);
-	const unsigned int endRow = (unsigned int)qmin((int)data.textureHeight,
-		(int)prepared.pendingAlbedoNextRow + (int)rowsPerBatch);
+	const unsigned int endRow = SDHLT_PrepareBatchEnd(
+		prepared.pendingAlbedoNextRow, rowsPerBatch, data.textureHeight);
 	for (unsigned int y = prepared.pendingAlbedoNextRow; y < endRow; ++y)
 	{
 		const size_t rowStart = (size_t)y * data.textureWidth;
@@ -1263,8 +1274,8 @@ static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader,
 			}
 
 			const unsigned int rowsPerBatch = SDHLT_PrepareRowsPerBatch(data.textureWidth, data.textureHeight);
-			const unsigned int endRow = (unsigned int)qmin((int)data.textureHeight,
-				(int)prepared.pendingNextRow + (int)rowsPerBatch);
+			const unsigned int endRow = SDHLT_PrepareBatchEnd(
+				prepared.pendingNextRow, rowsPerBatch, data.textureHeight);
 			for (unsigned int y = prepared.pendingNextRow; y < endRow; ++y)
 			for (unsigned int x = 0; x < data.textureWidth; ++x)
 			{
