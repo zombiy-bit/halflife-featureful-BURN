@@ -63,6 +63,7 @@ IParticleMan *g_pParticleMan = NULL;
 // Xash3D FWGS render API used to create/free engine-owned baked texture objects.
 render_api_t *g_SDHLTRenderAPI = NULL;
 extern void SDHLT_ReloadLightmaps_f(void);
+extern void SDHLT_FrameUpdate(double time);
 
 void CL_LoadParticleMan();
 void CL_UnloadParticleMan();
@@ -894,6 +895,7 @@ Called at start and end of demos to restore to "non"HUD state.
 
 void DLLEXPORT HUD_Reset()
 {
+	SDHLT_ReloadLightmaps_f();
 	gHUD.VidInit();
 }
 
@@ -907,6 +909,7 @@ Called by engine every frame that client .dll is loaded
 
 void DLLEXPORT HUD_Frame( double time )
 {
+	SDHLT_FrameUpdate(time);
 	if (!g_bindingsChecked && !IsAnyXash())
 	{
 		g_bindingsChecked = true;
