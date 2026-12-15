@@ -21,7 +21,7 @@ The client reads current style intensities through Xash3D FWGS render API v37. `
 
 The source albedo atlas and the separate indexed style layers are uploaded to GPU textures. A GLSL 1.20/FBO pass combines them using the current style weights. When a lightstyle changes, only the material's composite GPU texture is redrawn; CPU-side full-texture recomposition and texture re-upload are avoided.
 
-The albedo atlas and final model texture use `TF_NOMIPMAP | TF_ALLOW_NEAREST`, so material filtering follows `gl_texture_nearest`. Individual lightstyle layers deliberately use `TF_NOMIPMAP` without `TF_ALLOW_NEAREST`; Xash3D therefore samples them linearly even when the material texture is switched to nearest filtering.
+The albedo atlas and final model texture use `TF_NOMIPMAP | TF_ALLOW_NEAREST`, so the material texture filtering follows `gl_texture_nearest`. Individual lightstyle layer textures deliberately use `TF_NOMIPMAP` without `TF_ALLOW_NEAREST`, so the shader samples those intermediate planes linearly regardless of that cvar. There is an important limitation: the FBO then writes albedo multiplied by lighting into one final material texture, and that final texture still uses `TF_ALLOW_NEAREST`. Therefore the final combined result can still become nearest-filtered. Keeping the lightmap soft independently all the way through the model draw requires a renderer path that samples albedo and lighting as separate textures (or a dedicated prefilter stage); the current one-texture composite does not fully separate their final sampler state.
 
 ## Incremental first-use preparation
 
