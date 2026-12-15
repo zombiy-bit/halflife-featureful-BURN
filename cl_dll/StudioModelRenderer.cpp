@@ -125,6 +125,8 @@ static bool g_SDHLTReadyLogged = false;
 static int g_SDHLTFrameSerial = 0;
 static bool g_SDHLTHaveFrameTime = false;
 static double g_SDHLTLastFrameTime = 0.0;
+static model_t* g_SDHLTLastWorldModel = NULL;
+static void* g_SDHLTLastWorldData = NULL;
 static std::set<int> g_SDHLTLoggedInstances;
 static std::set<int> g_SDHLTInvalidInstances;
 static bool g_SDHLTLoggedMissingGL = false;
@@ -257,6 +259,20 @@ static unsigned int SDHLT_ReadLE32(const unsigned char* p)
 		((unsigned int)p[1] << 8) |
 		((unsigned int)p[2] << 16) |
 		((unsigned int)p[3] << 24);
+}
+
+static unsigned int SDHLT_GetStudioTextureFlags(const mstudiotexture_t* texture)
+{
+	unsigned int flags = 0;
+	if (texture)
+		memcpy(&flags, &texture->flags, sizeof(flags));
+	return flags;
+}
+
+static void SDHLT_SetStudioTextureFlags(mstudiotexture_t* texture, unsigned int flags)
+{
+	if (texture)
+		memcpy(&texture->flags, &flags, sizeof(flags));
 }
 
 static bool SDHLT_TakePrepareBudget(int frameCount)
@@ -1481,16 +1497,31 @@ static bool SDHLT_AreAllBSPXBakedTexturesReady()
 void SDHLT_FrameUpdate(double time)
 {
 #if OPENGL_AVAILABLE
-	// A backwards jump in client time indicates a new map/demo session. Clear
-	// the same-name map cache as well as a normal BSP path change.
-	if (g_SDHLTHaveFrameTime && time + 0.25 < g_SDHLTLastFrameTime)
+	model_t* worldModel = IEngineStudio.GetModelByIndex ?
+		IEngineStudio.GetModelByIndex(1) : NULL;
+	void* worldData = worldModel ? worldModel->cache.data : NULL;
+	bool mapReloaded = g_SDHLTHaveFrameTime && time + 0.25 < g_SDHLTLastFrameTime;
+
+	// Some map commands keep the same BSP path and do not reset HUD frame time.
+	// The world-model/cache pointer change is an additional reload signal.
+	if (g_SDHLTLastWorldModel && worldModel != g_SDHLTLastWorldModel)
+		mapReloaded = true;
+	if (g_SDHLTLastWorldData && worldData != g_SDHLTLastWorldData)
+		mapReloaded = true;
+
+	if (mapReloaded)
 	{
 		SDHLT_ClearModelLightmapState();
 		g_SDHLTLoadedMap.clear();
 		g_SDHLTMapLoadAttempted = false;
 		g_SDHLTMapLastAttemptFrame = -100000;
-		gEngfuncs.Con_DPrintf("SDHLT lightmaps: client time reset; reloading map BSPX cache\n");
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: world model/client time changed; reloading BSPX cache\n");
 	}
+	if (worldModel)
+		g_SDHLTLastWorldModel = worldModel;
+	if (worldData)
+		g_SDHLTLastWorldData = worldData;
+
 	g_SDHLTHaveFrameTime = true;
 	g_SDHLTLastFrameTime = time;
 	++g_SDHLTFrameSerial;
@@ -1617,7 +1648,10 @@ void SDHLT_ReloadLightmaps_f(void)
 	g_SDHLTLoadedMap.clear();
 	g_SDHLTMapLoadAttempted=false;
 	g_SDHLTMapLastAttemptFrame=-100000;
-	gEngfuncs.Con_Printf("SDHLT lightmaps: cache cleared; BSPX will be reloaded on the next model draw\n");
+	g_SDHLTLastWorldModel = NULL;
+	g_SDHLTLastWorldData = NULL;
+	g_SDHLTHaveFrameTime = false;
+	gEngfuncs.Con_Printf("SDHLT lightmaps: cache cleared; BSPX will be reloaded on the next client frame\n");
 #else
 	gEngfuncs.Con_Printf("SDHLT lightmaps: OpenGL renderer is unavailable\n");
 #endif
@@ -3486,7 +3520,10 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 		originalIndices[stateIndex + 0] = tex[i].index;
 		originalIndices[stateIndex + 1] = tex[i].width;
 		originalIndices[stateIndex + 2] = tex[i].height;
-		originalIndices[stateIndex + 3] = tex[i].flags;
+		{
+			unsigned int originalFlags = SDHLT_GetStudioTextureFlags(&tex[i]);
+			memcpy(&originalIndices[stateIndex + 3], &originalFlags, sizeof(originalFlags));
+		}
 		std::map<int, int>::const_iterator baked = g_SDHLTBakedTextureIndices[id].find(i);
 		if (baked == g_SDHLTBakedTextureIndices[id].end())
 			continue;
@@ -3498,10 +3535,12 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 		{
 			tex[i].width = (int)record->second.textureWidth;
 			tex[i].height = (int)record->second.textureHeight;
+			unsigned int textureFlags = SDHLT_GetStudioTextureFlags(&tex[i]);
 			if (record->second.uvFormat == 1u)
-				tex[i].flags |= STUDIO_NF_UV_COORDS;
+				textureFlags |= (unsigned int)STUDIO_NF_UV_COORDS;
 			else
-				tex[i].flags &= ~STUDIO_NF_UV_COORDS;
+				textureFlags &= ~(unsigned int)STUDIO_NF_UV_COORDS;
+			SDHLT_SetStudioTextureFlags(&tex[i], textureFlags);
 		}
 		changed = true;
 	}
@@ -3567,7 +3606,11 @@ void CStudioModelRenderer::StudioRestoreBSPXBakedTextures(const std::vector<int>
 		tex[i].index = originalIndices[stateIndex + 0];
 		tex[i].width = originalIndices[stateIndex + 1];
 		tex[i].height = originalIndices[stateIndex + 2];
-		tex[i].flags = originalIndices[stateIndex + 3];
+		{
+			unsigned int originalFlags = 0;
+			memcpy(&originalFlags, &originalIndices[stateIndex + 3], sizeof(originalFlags));
+			SDHLT_SetStudioTextureFlags(&tex[i], originalFlags);
+		}
 	}
 
 	// The remaining values are offset/value pairs storing the original four
@@ -3602,6 +3645,10 @@ void CStudioModelRenderer::StudioRenderFinal_Hardware()
 	}
 	else
 	{
+		// Switch the complete model atomically. Applying the BSPX UV remap once
+		// avoids repeatedly modifying the shared MDL command stream per bodypart.
+		std::vector<int> originalBakedTextureIndices;
+		const bool usingEmbeddedBakedTexture = StudioApplyBSPXBakedTextures(originalBakedTextureIndices);
 		for (i = 0; i < m_pStudioHeader->numbodyparts; i++)
 		{
 			IEngineStudio.StudioSetupModel(i, (void**)&m_pBodyPart, (void**)&m_pSubModel);
@@ -3613,16 +3660,14 @@ void CStudioModelRenderer::StudioRenderFinal_Hardware()
 			}
 
 			IEngineStudio.GL_SetRenderMode(rendermode);
-			std::vector<int> originalBakedTextureIndices;
-			const bool usingEmbeddedBakedTexture = StudioApplyBSPXBakedTextures(originalBakedTextureIndices);
 			IEngineStudio.StudioDrawPoints();
-			if (usingEmbeddedBakedTexture)
-				StudioRestoreBSPXBakedTextures(originalBakedTextureIndices);
 			IEngineStudio.GL_StudioDrawShadow();
 
 			if (m_reinforceNoneCulling)
 				gEngfuncs.pTriAPI->CullFace(TRI_NONE);
 		}
+		if (usingEmbeddedBakedTexture)
+			StudioRestoreBSPXBakedTextures(originalBakedTextureIndices);
 	}
 
 	if (m_pCvarDrawEntities->value == 4)
