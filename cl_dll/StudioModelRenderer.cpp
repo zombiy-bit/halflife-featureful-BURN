@@ -511,14 +511,16 @@ static bool SDHLT_ParseV4Record(size_t& cursor,
 static void SDHLT_FinishBSPXParser(bool valid)
 {
 	if (!valid)
+	{
 		g_SDHLTModelLightmapRecords.clear();
+		g_SDHLTBSPXRecordCount = 0;
+	}
 	unsigned int recordTotal = 0;
 	for (std::map<int, std::map<int, SDHLTModelLightmapRecord> >::const_iterator it =
 		g_SDHLTModelLightmapRecords.begin(); it != g_SDHLTModelLightmapRecords.end(); ++it)
 		recordTotal += (unsigned int)it->second.size();
 	g_SDHLTBSPXLumpData.clear();
 	g_SDHLTBSPXCursor = 12u;
-	g_SDHLTBSPXRecordCount = 0;
 	g_SDHLTBSPXRecordIndex = 0;
 	g_SDHLTBSPXAcceptedBytes = 0;
 	g_SDHLTBSPXParserActive = false;
