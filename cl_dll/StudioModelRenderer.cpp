@@ -1517,10 +1517,8 @@ void SDHLT_FrameUpdate(double time)
 		g_SDHLTMapLastAttemptFrame = -100000;
 		gEngfuncs.Con_DPrintf("SDHLT lightmaps: world model/client time changed; reloading BSPX cache\n");
 	}
-	if (worldModel)
-		g_SDHLTLastWorldModel = worldModel;
-	if (worldData)
-		g_SDHLTLastWorldData = worldData;
+	g_SDHLTLastWorldModel = worldModel;
+	g_SDHLTLastWorldData = worldData;
 
 	g_SDHLTHaveFrameTime = true;
 	g_SDHLTLastFrameTime = time;
