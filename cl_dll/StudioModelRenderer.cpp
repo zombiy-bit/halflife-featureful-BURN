@@ -3544,8 +3544,7 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 	}
 
 	// Patch only the MDL command-vertex S/T pairs belonging to atlas materials.
-	// Each byte offset is restored after StudioDrawPoints(), retaining the
-	// engine's normal studio geometry submission and its single draw pass.
+	// The complete model is drawn before the original command bytes are restored.
 	{
 		std::map<int, SDHLTModelLightmapRecord>& records = g_SDHLTModelLightmapRecords[id];
 		for (std::map<int, SDHLTModelLightmapRecord>::const_iterator record = records.begin();
@@ -3557,13 +3556,6 @@ bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& origin
 			for (size_t uvIndex = 0; uvIndex < record->second.uvMap.size(); ++uvIndex)
 			{
 				const SDHLTModelLightmapUVEntry& uv = record->second.uvMap[uvIndex];
-				if (validCommandUVOffsets.find(uv.offset) == validCommandUVOffsets.end())
-				{
-					// The validation pass above makes this unreachable unless the
-					// model data was modified between validation and patching.
-					originalIndices.clear();
-					return false;
-				}
 				unsigned int oldPacked = 0;
 				memcpy(&oldPacked, modelData + uv.offset, sizeof(oldPacked));
 				originalIndices.push_back((int)uv.offset);
@@ -3612,7 +3604,7 @@ void CStudioModelRenderer::StudioRestoreBSPXBakedTextures(const std::vector<int>
 	}
 
 	// The remaining values are offset/value pairs storing the original four
-	// bytes of each command-vertex S/T pair.
+	// bytes of each validated command-vertex S/T pair.
 	for (size_t i = textureStateCount; i + 1u < originalIndices.size(); i += 2u)
 	{
 		const unsigned int offset = (unsigned int)originalIndices[i];
