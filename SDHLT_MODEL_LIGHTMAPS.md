@@ -21,11 +21,11 @@ The client reads current style intensities through Xash3D FWGS render API v37. `
 
 The source albedo atlas and the separate indexed style layers are uploaded to GPU textures. A GLSL 1.20/FBO pass combines them using the current style weights. When a lightstyle changes, only the material's composite GPU texture is redrawn; CPU-side full-texture recomposition and texture re-upload are avoided.
 
-SDHLT atlas, style and composite textures are created with `TF_NOMIPMAP | TF_ALLOW_NEAREST`. Therefore `gl_texture_nearest 1` also switches these non-mipmapped textures to nearest filtering; without `TF_ALLOW_NEAREST`, Xash3D intentionally keeps non-mipmapped textures linear-filtered.
+The albedo atlas and final model texture use `TF_NOMIPMAP | TF_ALLOW_NEAREST`, so material filtering follows `gl_texture_nearest`. Individual lightstyle layers deliberately use `TF_NOMIPMAP` without `TF_ALLOW_NEAREST`; Xash3D therefore samples them linearly even when the material texture is switched to nearest filtering.
 
 ## Incremental first-use preparation
 
-BSPX material records are parsed one per rendered frame. Albedo atlas conversion and style-layer expansion are processed in 64-row batches, with GPU textures created when their CPU-side data is ready. This distributes the initial CPU preparation over frames instead of converting every atlas and every style layer during the first model draw. The actual GL texture upload and the final FBO composite still happen as individual GPU operations.
+The client starts reading and parsing BSPX from `HUD_Frame`, before a tagged model needs to draw. It prepares all model/material records incrementally in 64-row batches. Tagged models continue to use their original textures until every BSPX material atlas has finished preparation; then the complete set is enabled together, avoiding per-model lightmap pop-in. The actual BSP read still uses synchronous `COM_LoadFile`, and GL texture uploads/FBO composites remain individual GPU operations.
 
 ## Required network setup
 
@@ -33,7 +33,7 @@ The compiler adds `sdhlt_mdl_lightmap` to each baked entity. The server stores t
 
 ## Recompiling a map with the same name
 
-After compiling and loading a replacement BSP with the same map name, run:
+A changed BSP path is detected automatically. A backwards client-time reset (including same-name map/demo restarts) and `HUD_Reset` also clear the old cache. For a replacement BSP loaded without a time reset, run:
 
 ```
 sdhlt_reload_lightmaps
@@ -46,6 +46,7 @@ This releases the BSPX-created engine texture objects, clears the client's parse
 - Requires Xash3D FWGS desktop OpenGL, render API v37, GLSL 1.20, framebuffer-object support, and at least one texture image unit for albedo plus one additional unit per baked lightstyle layer. Materials exceeding the available unit count are skipped.
 - Only styles exported by SDHLRAD can affect the model at runtime.
 - The FBO pass redraws the complete material atlas when a referenced style changes. The model geometry itself is still submitted once.
+- BSPX loading begins before the first tagged model draw, but reading the BSP file itself remains synchronous and may still cause a short stall.
 - UV charting preserves the source UV parameterization and separates disconnected/overlapping source charts. It is not a new geometric unwrap for arbitrary curved surfaces.
 - Baked shading uses the model's default sequence pose; static props are the intended target.
 - **SDML v4 is required.** Old test BSPs using helper MDLs or SDML v2/v3 must be recompiled with the v4 compiler.
