@@ -454,7 +454,10 @@ void PM_UpdateStepSound()
 	else
 	{
 		velwalk = 120;
-		velrun = 210;
+		// HL2 normal speed is 190 and walking speed is 150. Keep the
+		// classification threshold between them so a normal run is not
+		// mistaken for walking by the footstep system.
+		velrun = (PM_HL2_WALK_SPEED + PM_HL2_NORMAL_SPEED) * 0.5f;
 		flduck = 0;
 	}
 
