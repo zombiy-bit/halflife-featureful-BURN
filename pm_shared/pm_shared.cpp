@@ -172,9 +172,9 @@ static bool PM_UsesHL2PlayerMovement()
 
 static void PM_ApplyHL2SpeedMode()
 {
-	// Keep per-weapon/player speed restrictions, then apply the HL2 movement
-	// profile only to ordinary walking movement. Other movement modes retain
-	// their original limits (water, ladders, crouch, noclip, trains, etc.).
+	// Preserve client/weapon-specific restrictions, but let the custom HL2
+	// movement profile override the global sv_maxspeed limit. This is needed
+	// for sprint speeds above the engine's default 320 units/second.
 	if (pmove->clientmaxspeed != 0.0f)
 		pmove->maxspeed = Q_min(pmove->clientmaxspeed, pmove->maxspeed);
 
@@ -186,7 +186,8 @@ static void PM_ApplyHL2SpeedMode()
 	{
 		const float movementSpeed = PM_CanAccelerate() ?
 			PM_HL2_SPRINT_SPEED : PM_HL2_NORMAL_SPEED;
-		pmove->maxspeed = Q_min(pmove->maxspeed, movementSpeed);
+		pmove->maxspeed = pmove->clientmaxspeed != 0.0f ?
+			Q_min(pmove->clientmaxspeed, movementSpeed) : movementSpeed;
 	}
 }
 
@@ -1895,7 +1896,10 @@ void PM_Duck()
 		return;
 	}
 
-	if( pmove->flags & FL_DUCKING )
+	// Apply crouch movement scaling from the first duck-input frame,
+	// not only after the hull transition has completed. This prevents the
+	// player from retaining full run/sprint input during the duck blend.
+	if( (pmove->cmd.buttons & IN_DUCK) || pmove->bInDuck || (pmove->flags & FL_DUCKING) )
 	{
 		pmove->cmd.forwardmove *= PLAYER_DUCKING_MULTIPLIER;
 		pmove->cmd.sidemove *= PLAYER_DUCKING_MULTIPLIER;
