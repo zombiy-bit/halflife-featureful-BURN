@@ -450,17 +450,15 @@ void PM_UpdateStepSound()
 	// UNDONE: need defined numbers for run, walk, crouch, crouch run velocities!!!!	
 	if( ( pmove->flags & FL_DUCKING) || fLadder )
 	{
-		velwalk = 60;		// These constants should be based on cl_movespeedkey * cl_forwardspeed somehow
-		velrun = 80;		// UNDONE: Move walking to server
+		// Match HL2 CBasePlayer::GetStepSoundVelocities().
+		velwalk = 60;
+		velrun = 80;
 		flduck = 100;
 	}
 	else
 	{
-		velwalk = 120;
-		// HL2 normal speed is 190 and walking speed is 150. Keep the
-		// classification threshold between them so a normal run is not
-		// mistaken for walking by the footstep system.
-		velrun = (PM_HL2_WALK_SPEED + PM_HL2_NORMAL_SPEED) * 0.5f;
+		velwalk = 90;
+		velrun = 220;
 		flduck = 0;
 	}
 
@@ -481,6 +479,7 @@ void PM_UpdateStepSound()
 		feet[2] = pmove->origin[2] - 0.5f * height;
 
 		const MaterialStepData* pStepData = nullptr;
+		bool fWaterKnee = false;
 
 		// find out what we're stepping in or on...
 		if( fLadder )
@@ -490,6 +489,7 @@ void PM_UpdateStepSound()
 		else if( pmove->PM_PointContents( knee, NULL ) == CONTENTS_WATER )
 		{
 			pStepData = g_MaterialRegistry.GetWadeStepData();
+			fWaterKnee = true;
 		}
 		else if( pmove->PM_PointContents( feet, NULL ) == CONTENTS_WATER )
 		{
@@ -504,26 +504,21 @@ void PM_UpdateStepSound()
 
 		if (pStepData)
 		{
-			const bool accelerating = PM_CanAccelerate();
-			const bool normalGroundRun = !accelerating &&
-				!fWalking && !flduck && !fLadder &&
-				PM_UsesHL2PlayerMovement();
-
-			if (accelerating)
-			{
-				fWalking = false;
-				pmove->flTimeStepSound = 550;
-			}
-			else if (normalGroundRun)
-			{
-				pmove->flTimeStepSound = 450;
-			}
+			// Match HL2 CBasePlayer::SetStepSoundTime():
+			// normal/water-foot = 400 ms walking or 300 ms running;
+			// ladder = 350 ms; wading to knee level = 600 ms.
+			// HL2 adds 100 ms while ducking or on a ladder.
+			if (fLadder)
+				pmove->flTimeStepSound = 350;
+			else if (fWaterKnee)
+				pmove->flTimeStepSound = 600;
 			else
-			{
-				pmove->flTimeStepSound = fWalking ? pStepData->walking.timeMsec : pStepData->running.timeMsec;
-				pmove->flTimeStepSound += flduck; // slower step time if ducking
-			}
+				pmove->flTimeStepSound = fWalking ? 400 : 300;
 
+			pmove->flTimeStepSound += flduck;
+
+			// Sprint uses the same running cadence as HL2, not a separate
+			// accelerated footstep timer.
 			float fvol = fWalking ? pStepData->walking.volume : pStepData->running.volume;
 
 			// play the sound
