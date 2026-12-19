@@ -11,6 +11,8 @@ When it comes to mods with non-standard commands that the player wants to have b
 
 Featureful SDK introduces some custom commands, like `nightvision`, `recruit_followers` and `disband_followers`, so the mods based on Featureful SDK face the same problem if the developer wants these commands to be bound by default.
 
+The BURN movement controls use this mechanism too: `SHIFT` is the default acceleration key (`+accelerate`, with `+speed` retained as an alias), while `ALT` is the default walk key (`+walk`). Existing user bindings are not overwritten.
+
 Another problem with Half-Life's config distributed by default is that it doesn't specify any keys bound to `slot6`, `slot7`, etc. commands. Which means that if you want to use weapon slots past 5 (which is possible in Featureful SDK) you also face the problem of players not being able to directly use these slots unless they change their settings.
 
 Featureful SDK comes with a solution that allows to avoid distributing the custom **config.cfg** while still providing the default bindings, without the fear of rebinding the player's keys that have already been bound to something else.
@@ -27,6 +29,8 @@ Example:
 "slot6" "6"
 "slot7" "7"
 "nightvision" "n"
+"+accelerate" "SHIFT"
+"+walk" "ALT"
 "nightvision" "h"
 "recruit_followers" "z"
 "disband_followers" "x"
