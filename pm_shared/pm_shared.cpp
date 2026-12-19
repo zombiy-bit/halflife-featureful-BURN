@@ -130,6 +130,78 @@ static fixed_vector<MatTexture, CTEXTURESMAX> gTextures;
 
 bool g_onladder = true;
 
+// Sprint/acceleration is a separate ground movement action. It is deliberately
+// excluded from crouch, water, ladder, noclip, train, frozen, spectator and
+// capability-suppressed movement so it never replaces those movement modes.
+static bool PM_CanAccelerate()
+{
+	if (!(pmove->cmd.buttons & IN_ACCELERATE))
+		return false;
+
+	if (pmove->movetype != MOVETYPE_WALK || pmove->onground == -1 ||
+		pmove->waterlevel != WL_NotInWater || g_onladder ||
+		(pmove->flags & (FL_DUCKING | FL_FROZEN | FL_ONTRAIN)) ||
+		pmove->bInDuck || (pmove->cmd.buttons & (IN_DUCK | IN_USE)) ||
+		pmove->dead || pmove->spectator || pmove->iuser1 > 0)
+		return false;
+
+	const int suppressedCapabilities = PM_GetSuppressedCapabilities(pmove->player_index);
+	if (FBitSet(suppressedCapabilities, PLAYER_SUPPRESS_MOVEMENT))
+		return false;
+
+	return true;
+}
+
+static bool PM_UsesNormalGroundMovement()
+{
+	return pmove->movetype == MOVETYPE_WALK &&
+		pmove->waterlevel == WL_NotInWater &&
+		!g_onladder &&
+		!(pmove->flags & (FL_DUCKING | FL_FROZEN | FL_ONTRAIN)) &&
+		!pmove->bInDuck &&
+		!(pmove->cmd.buttons & IN_DUCK) &&
+		!pmove->dead && !pmove->spectator && pmove->iuser1 <= 0;
+}
+
+static void PM_ApplyMovementSpeedParameters()
+{
+	// Preserve the existing use slowdown before applying the new ground tuning.
+	if (pmove->onground != -1 && (pmove->cmd.buttons & IN_USE))
+		pmove->maxspeed *= (1.0f / 3.0f);
+
+	if (PM_UsesNormalGroundMovement())
+	{
+		// Reduce the default Half-Life ground run cap by 30%. The normal walk
+		// key remains slower than this cap and therefore keeps its old speed.
+		pmove->maxspeed *= 0.70f;
+
+		if (PM_CanAccelerate())
+		{
+			// Lateral-only movement remains at normal run speed. Forward/back
+			// movement can use the full 2x acceleration cap.
+			const float strafeLimit = pmove->maxspeed;
+			if (pmove->cmd.sidemove > strafeLimit)
+				pmove->cmd.sidemove = strafeLimit;
+			else if (pmove->cmd.sidemove < -strafeLimit)
+				pmove->cmd.sidemove = -strafeLimit;
+
+			pmove->maxspeed *= 2.0f;
+		}
+	}
+
+	const float speed = sqrt(
+		pmove->cmd.forwardmove * pmove->cmd.forwardmove +
+		pmove->cmd.sidemove * pmove->cmd.sidemove +
+		pmove->cmd.upmove * pmove->cmd.upmove);
+	if (speed > pmove->maxspeed && speed > 0.0f)
+	{
+		const float ratio = pmove->maxspeed / speed;
+		pmove->cmd.forwardmove *= ratio;
+		pmove->cmd.sidemove *= ratio;
+		pmove->cmd.upmove *= ratio;
+	}
+}
+
 static void PM_InitTrace( trace_t *trace, const Vector& end )
 {
 	memset( trace, 0, sizeof( *trace ));
@@ -440,8 +512,25 @@ void PM_UpdateStepSound()
 
 		if (pStepData)
 		{
-			pmove->flTimeStepSound = fWalking ? pStepData->walking.timeMsec : pStepData->running.timeMsec;
-			pmove->flTimeStepSound += flduck; // slower step time if ducking
+			const bool accelerating = PM_CanAccelerate();
+			const bool normalGroundRun = !accelerating &&
+				!fWalking && !flduck && !fLadder &&
+				PM_UsesNormalGroundMovement();
+
+			if (accelerating)
+			{
+				fWalking = false;
+				pmove->flTimeStepSound = 550;
+			}
+			else if (normalGroundRun)
+			{
+				pmove->flTimeStepSound = 450;
+			}
+			else
+			{
+				pmove->flTimeStepSound = fWalking ? pStepData->walking.timeMsec : pStepData->running.timeMsec;
+				pmove->flTimeStepSound += flduck; // slower step time if ducking
+			}
 
 			float fvol = fWalking ? pStepData->walking.volume : pStepData->running.volume;
 
@@ -2625,35 +2714,13 @@ PM_CheckParamters
 */
 void PM_CheckParamters()
 {
-	float spd;
 	float maxspeed;
 	Vector v_angle;
-
-	spd = ( pmove->cmd.forwardmove * pmove->cmd.forwardmove ) + ( pmove->cmd.sidemove * pmove->cmd.sidemove ) +
-		( pmove->cmd.upmove * pmove->cmd.upmove );
-	spd = sqrt( spd );
 
 	maxspeed = pmove->clientmaxspeed; //atof( pmove->PM_Info_ValueForKey( pmove->physinfo, "maxspd" ) );
 	if( maxspeed != 0.0f )
 	{
 		pmove->maxspeed = Q_min( maxspeed, pmove->maxspeed );
-	}
-
-	// Slow down, I'm pulling it! (a box maybe) but only when I'm standing on ground
-	//
-	// JoshA: Moved this to CheckParamters rather than working on the velocity,
-	// as otherwise it affects every integration step incorrectly.
-	if( ( pmove->onground != -1 ) && ( pmove->cmd.buttons & IN_USE ))
-	{
-		pmove->maxspeed *= 1.0f / 3.0f;
-	}
-
-	if( ( spd != 0.0f ) && ( spd > pmove->maxspeed ) )
-	{
-		float fRatio = pmove->maxspeed / spd;
-		pmove->cmd.forwardmove *= fRatio;
-		pmove->cmd.sidemove *= fRatio;
-		pmove->cmd.upmove *= fRatio;
 	}
 
 	if( pmove->flags & FL_FROZEN ||  pmove->flags & FL_ONTRAIN || pmove->dead )
@@ -2802,6 +2869,7 @@ void PM_PlayerMove( qboolean server )
 	PM_UpdateStepSound();
 
 	PM_Duck();
+	PM_ApplyMovementSpeedParameters();
 	
 	// Don't run ladder code if dead or on a train
 	if( !pmove->dead && !( pmove->flags & FL_ONTRAIN ) )
