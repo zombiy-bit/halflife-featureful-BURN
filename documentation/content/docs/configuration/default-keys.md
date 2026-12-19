@@ -13,6 +13,8 @@ Featureful SDK introduces some custom commands, like `nightvision`, `recruit_fol
 
 The BURN movement controls use this mechanism too: `SHIFT` is the default acceleration key (`+accelerate`, with `+speed` retained as an alias), while `ALT` is the default walk key (`+walk`). Existing user bindings are not overwritten.
 
+The actions are also available in the in-game **Options → Keyboard** menu. The mod ships `gfx/shell/kb_act.lst` with **Acceleration** (`+accelerate`) and **Walk** (`+walk`) entries, and `gfx/shell/kb_def.lst` maps them to **Shift** and **Alt** when the player restores the default controls. Players can select either action in the menu and press a new key to rebind it.
+
 ## BURN movement controls
 
 - **Shift** holds acceleration. The existing `+speed` command remains an alias, so a pre-existing Shift-to-`+speed` bind continues to work.
