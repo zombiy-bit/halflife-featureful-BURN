@@ -129,8 +129,10 @@ kbutton_t	in_score;
 kbutton_t	in_break;
 kbutton_t	in_graph;  // Display the netgraph
 
-// The deny sound is emitted once per rejected Shift hold, not every frame.
-static bool g_accelerationDeniedUntilRelease = false;
+// Sprint is edge-requested like HL2: a valid key press starts it, a key
+// release stops it, and entering a disallowed movement mode cancels it
+// silently. Landing and ordinary airborne movement are both valid.
+static bool g_accelerationRequested = false;
 static bool g_accelerationActive = false;
 
 typedef struct kblist_s
@@ -160,7 +162,8 @@ static struct {
 
 static bool canAccelerate()
 {
-	return player.valid && player.onground && !player.inwater && player.walking &&
+	// HL2 sprint is not ground-bound: it remains valid while jumping/falling.
+	return player.valid && !player.inwater && player.walking &&
 		!player.ducking && !player.frozen && !player.ontrain &&
 		!player.dead && !player.spectator;
 }
@@ -210,6 +213,30 @@ void pm_update_player_info(int onground, int inwater, int walking)
 	autofuncs::player.onground = (onground != 0);
 	autofuncs::player.inwater = (inwater != 0);
 	autofuncs::player.walking = (walking != 0);
+}
+
+static bool CanRequestAcceleration()
+{
+	const bool movementIsSuppressed =
+		(gHUD.m_suppressedCapabilities & PLAYER_SUPPRESS_MOVEMENT) != 0;
+
+	return g_iAlive && !gHUD.m_iIntermission && !gHUD.m_onRope &&
+		!movementIsSuppressed && !(in_walk.state & 1) &&
+		!(in_duck.state & 1) && !(in_use.state & 1) &&
+		autofuncs::canAccelerate();
+}
+
+static bool UsesHL2PlayerMovementMode()
+{
+	const int suppressedCapabilities = gHUD.m_suppressedCapabilities;
+	return autofuncs::player.valid && g_iAlive && !gHUD.m_iIntermission &&
+		!gHUD.m_onRope &&
+		!FBitSet(suppressedCapabilities, PLAYER_SUPPRESS_MOVEMENT) &&
+		autofuncs::player.walking && !autofuncs::player.inwater &&
+		!autofuncs::player.ducking && !(in_duck.state & 1) &&
+		!autofuncs::player.frozen && !autofuncs::player.ontrain &&
+		!autofuncs::player.dead && !autofuncs::player.spectator &&
+		!(in_use.state & 1);
 }
 
 /*
@@ -632,13 +659,31 @@ void IN_MoverightUp()
 
 void IN_SpeedDown()
 {
+	const bool wasDown = (in_speed.state & 1) != 0;
 	KeyDown( &in_speed );
+
+	if (wasDown)
+		return;
+
+	// HL2-style edge handling: play the deny sound only for the initial
+	// rejected press, never because the player later lands or changes mode.
+	if (CanRequestAcceleration())
+	{
+		g_accelerationRequested = true;
+	}
+	else
+	{
+		g_accelerationRequested = false;
+		g_accelerationActive = false;
+		if (autofuncs::player.valid && g_iAlive)
+			PlaySound("common/wpn_denyselect.wav", 0.4f);
+	}
 }
 
 void IN_SpeedUp()
 {
 	KeyUp( &in_speed );
-	g_accelerationDeniedUntilRelease = false;
+	g_accelerationRequested = false;
 	g_accelerationActive = false;
 }
 
@@ -920,6 +965,9 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 	static Vector oldangles;
 
 	g_accelerationActive = false;
+	if (!active)
+		g_accelerationRequested = false;
+
 	if( active )
 	{
 		//memset( viewangles, 0, sizeof(vec3_t) );
@@ -932,25 +980,11 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 
 		gEngfuncs.SetViewAngles( (float *)viewangles );
 
-		const bool movementIsSuppressed = (gHUD.m_suppressedCapabilities & PLAYER_SUPPRESS_MOVEMENT) != 0;
-		const bool accelerationRequested = (in_speed.state & 1) != 0;
-		const bool accelerationAllowed =
-			!g_accelerationDeniedUntilRelease &&
-			!movementIsSuppressed && g_iAlive && !gHUD.m_iIntermission &&
-			!gHUD.m_onRope && !(in_walk.state & 1) && !(in_duck.state & 1) &&
-			!(in_use.state & 1) && autofuncs::canAccelerate();
-
-		g_accelerationActive = accelerationRequested && accelerationAllowed;
-		if (accelerationRequested && !accelerationAllowed)
-		{
-			if (!g_accelerationDeniedUntilRelease)
-				PlaySound("common/wpn_denyselect.wav", 0.4f);
-			g_accelerationDeniedUntilRelease = true;
-		}
-		else if (!accelerationRequested)
-		{
-			g_accelerationDeniedUntilRelease = false;
-		}
+		// If sprint becomes unavailable because the player enters a disallowed
+		// mode, cancel it silently. Airborne movement and landing remain valid.
+		if (g_accelerationRequested && !CanRequestAcceleration())
+			g_accelerationRequested = false;
+		g_accelerationActive = g_accelerationRequested;
 
 		if (!movementIsSuppressed)
 		{
@@ -973,58 +1007,34 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 			}
 		}
 
-		// Walking remains the old low-speed mode; Shift acceleration is
-		// independent and never multiplies lateral or vertical input.
-		if( in_walk.state & 1 )
-		{
-			cmd->forwardmove *= cl_movespeedkey->value;
-			cmd->sidemove *= cl_movespeedkey->value;
-			cmd->upmove *= cl_movespeedkey->value;
-		}
+		// Include mouse/joystick movement before applying one isotropic speed
+		// cap, as in Source's CheckParameters(). This naturally treats forward,
+		// back, diagonal and strafe input using the same movement vector.
+		IN_Move( frametime, cmd );
 
 		spd = gEngfuncs.GetClientMaxspeed();
-		if( spd != 0.0f )
+		if (UsesHL2PlayerMovementMode())
 		{
-			if (g_accelerationActive)
-			{
-				const float normalStrafeLimit = spd * 0.70f;
-				if (cmd->sidemove > normalStrafeLimit)
-					cmd->sidemove = normalStrafeLimit;
-				else if (cmd->sidemove < -normalStrafeLimit)
-					cmd->sidemove = -normalStrafeLimit;
-
-				cmd->forwardmove *= 2.0f;
-				const float accelerationLimit = spd * 1.40f;
-				const float moveSpeed = sqrt(
-					cmd->forwardmove * cmd->forwardmove +
-					cmd->sidemove * cmd->sidemove +
-					cmd->upmove * cmd->upmove);
-				if (moveSpeed > accelerationLimit && moveSpeed > 0.0f)
-				{
-					const float ratio = accelerationLimit / moveSpeed;
-					cmd->forwardmove *= ratio;
-					cmd->sidemove *= ratio;
-					cmd->upmove *= ratio;
-				}
-			}
-			else
-			{
-				const float moveSpeed = sqrt(
-					cmd->forwardmove * cmd->forwardmove +
-					cmd->sidemove * cmd->sidemove +
-					cmd->upmove * cmd->upmove);
-				if (moveSpeed > spd && moveSpeed > 0.0f)
-				{
-					const float ratio = spd / moveSpeed;
-					cmd->forwardmove *= ratio;
-					cmd->sidemove *= ratio;
-					cmd->upmove *= ratio;
-				}
-			}
+			const float modeSpeed = (in_walk.state & 1) ? 150.0f :
+				(g_accelerationActive ? 320.0f : 190.0f);
+			if (spd == 0.0f || modeSpeed < spd)
+				spd = modeSpeed;
 		}
 
-		// Allow mice and other controllers to add their inputs
-		IN_Move( frametime, cmd );
+		if (spd > 0.0f)
+		{
+			const float moveSpeed = sqrt(
+				cmd->forwardmove * cmd->forwardmove +
+				cmd->sidemove * cmd->sidemove +
+				cmd->upmove * cmd->upmove);
+			if (moveSpeed > spd)
+			{
+				const float ratio = spd / moveSpeed;
+				cmd->forwardmove *= ratio;
+				cmd->sidemove *= ratio;
+				cmd->upmove *= ratio;
+			}
+		}
 	}
 
 	cmd->impulse = in_impulse;
