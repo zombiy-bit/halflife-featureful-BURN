@@ -13,6 +13,14 @@ Featureful SDK introduces some custom commands, like `nightvision`, `recruit_fol
 
 The BURN movement controls use this mechanism too: `SHIFT` is the default acceleration key (`+accelerate`, with `+speed` retained as an alias), while `ALT` is the default walk key (`+walk`). Existing user bindings are not overwritten.
 
+## BURN movement controls
+
+- **Shift** holds acceleration. The existing `+speed` command remains an alias, so a pre-existing Shift-to-`+speed` bind continues to work.
+- **Left Alt** is the default `+walk` key. It retains the original low-speed walk multiplier and its slower view-turning behavior.
+- Normal ground run speed is reduced to 70% of the previous cap. Acceleration raises the forward/back movement cap to twice that reduced run speed; pure lateral strafe remains capped at normal run speed.
+- Acceleration is ground-only. It is rejected during walk mode, crouch/duck, water, ladder, noclip, train, frozen/dead/spectator states, use interactions, rope movement, or movement-suppressed states. A rejected Shift hold plays `common/wpn_denyselect.wav` locally once until Shift is released.
+- Ordinary ground running uses a fixed 450 ms step interval; acceleration uses 550 ms. Walking, crouching, water and ladder footsteps retain their existing material-specific timing.
+
 Another problem with Half-Life's config distributed by default is that it doesn't specify any keys bound to `slot6`, `slot7`, etc. commands. Which means that if you want to use weapon slots past 5 (which is possible in Featureful SDK) you also face the problem of players not being able to directly use these slots unless they change their settings.
 
 Featureful SDK comes with a solution that allows to avoid distributing the custom **config.cfg** while still providing the default bindings, without the fear of rebinding the player's keys that have already been bound to something else.
