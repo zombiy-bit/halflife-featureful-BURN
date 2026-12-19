@@ -1018,7 +1018,7 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 		if (UsesHL2PlayerMovementMode())
 		{
 			const float modeSpeed = (in_walk.state & 1) ? 150.0f :
-				(g_accelerationActive ? 320.0f : 190.0f);
+				(g_accelerationActive ? 370.0f : 245.0f);
 			if (spd == 0.0f || modeSpeed < spd)
 				spd = modeSpeed;
 		}
