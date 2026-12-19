@@ -79,6 +79,11 @@ playermove_t *pmove = NULL;
 
 #define PLAYER_DUCKING_MULTIPLIER	0.333f
 
+// Half-Life 2 movement speed profile (inches per second).
+static const float PM_HL2_WALK_SPEED = 150.0f;
+static const float PM_HL2_NORMAL_SPEED = 190.0f;
+static const float PM_HL2_SPRINT_SPEED = 320.0f
+
 // double to float warning
 #if _MSC_VER
 #pragma warning(disable : 4244)
@@ -138,7 +143,7 @@ static bool PM_CanAccelerate()
 	if (!(pmove->cmd.buttons & IN_ACCELERATE))
 		return false;
 
-	if (pmove->movetype != MOVETYPE_WALK || pmove->onground == -1 ||
+	if (pmove->movetype != MOVETYPE_WALK ||
 		pmove->waterlevel != WL_NotInWater || g_onladder ||
 		(pmove->flags & (FL_DUCKING | FL_FROZEN | FL_ONTRAIN)) ||
 		pmove->bInDuck || (pmove->cmd.buttons & (IN_DUCK | IN_USE)) ||
@@ -163,42 +168,23 @@ static bool PM_UsesNormalGroundMovement()
 		!pmove->dead && !pmove->spectator && pmove->iuser1 <= 0;
 }
 
-static void PM_ApplyMovementSpeedParameters()
+static void PM_ApplyHL2SpeedMode()
 {
-	// Preserve the existing use slowdown before applying the new ground tuning.
+	// Keep per-weapon/player speed restrictions, then apply the HL2 movement
+	// profile only to ordinary walking movement. Other movement modes retain
+	// their original limits (water, ladders, crouch, noclip, trains, etc.).
+	if (pmove->clientmaxspeed != 0.0f)
+		pmove->maxspeed = Q_min(pmove->clientmaxspeed, pmove->maxspeed);
+
+	// Preserve Half-Life's existing slow-use interaction behaviour.
 	if (pmove->onground != -1 && (pmove->cmd.buttons & IN_USE))
 		pmove->maxspeed *= (1.0f / 3.0f);
 
 	if (PM_UsesNormalGroundMovement())
 	{
-		// Reduce the default Half-Life ground run cap by 30%. The normal walk
-		// key remains slower than this cap and therefore keeps its old speed.
-		pmove->maxspeed *= 0.70f;
-
-		if (PM_CanAccelerate())
-		{
-			// Lateral-only movement remains at normal run speed. Forward/back
-			// movement can use the full 2x acceleration cap.
-			const float strafeLimit = pmove->maxspeed;
-			if (pmove->cmd.sidemove > strafeLimit)
-				pmove->cmd.sidemove = strafeLimit;
-			else if (pmove->cmd.sidemove < -strafeLimit)
-				pmove->cmd.sidemove = -strafeLimit;
-
-			pmove->maxspeed *= 2.0f;
-		}
-	}
-
-	const float speed = sqrt(
-		pmove->cmd.forwardmove * pmove->cmd.forwardmove +
-		pmove->cmd.sidemove * pmove->cmd.sidemove +
-		pmove->cmd.upmove * pmove->cmd.upmove);
-	if (speed > pmove->maxspeed && speed > 0.0f)
-	{
-		const float ratio = pmove->maxspeed / speed;
-		pmove->cmd.forwardmove *= ratio;
-		pmove->cmd.sidemove *= ratio;
-		pmove->cmd.upmove *= ratio;
+		const float movementSpeed = PM_CanAccelerate() ?
+			PM_HL2_SPRINT_SPEED : PM_HL2_NORMAL_SPEED;
+		pmove->maxspeed = Q_min(pmove->maxspeed, movementSpeed);
 	}
 }
 
@@ -2717,16 +2703,14 @@ void PM_CheckParamters()
 	float maxspeed;
 	Vector v_angle;
 
-	maxspeed = pmove->clientmaxspeed; //atof( pmove->PM_Info_ValueForKey( pmove->physinfo, "maxspd" ) );
-	if( maxspeed != 0.0f )
-	{
-		pmove->maxspeed = Q_min( maxspeed, pmove->maxspeed );
-	}
-
-	// Spectators return before PM_ApplyMovementSpeedParameters(); retain the
-	// legacy command cap for their independent spectator movement path.
+	// Spectators return before PM_ApplyHL2SpeedMode(); preserve their existing
+	// independent movement cap without imposing the HL2 player speed profile.
 	if (pmove->spectator || pmove->iuser1 > 0)
 	{
+		maxspeed = pmove->clientmaxspeed;
+		if (maxspeed != 0.0f)
+			pmove->maxspeed = Q_min(maxspeed, pmove->maxspeed);
+
 		const float commandSpeed = sqrt(
 			pmove->cmd.forwardmove * pmove->cmd.forwardmove +
 			pmove->cmd.sidemove * pmove->cmd.sidemove +
@@ -2883,8 +2867,8 @@ void PM_PlayerMove( qboolean server )
 		}
 	}
 
+	PM_ApplyHL2SpeedMode();
 	PM_UpdateStepSound();
-	PM_ApplyMovementSpeedParameters();
 
 	PM_Duck();
 	
