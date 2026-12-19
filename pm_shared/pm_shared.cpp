@@ -80,7 +80,6 @@ playermove_t *pmove = NULL;
 #define PLAYER_DUCKING_MULTIPLIER	0.333f
 
 // Half-Life 2 movement speed profile (inches per second).
-static const float PM_HL2_WALK_SPEED = 150.0f;
 static const float PM_HL2_NORMAL_SPEED = 190.0f;
 static const float PM_HL2_SPRINT_SPEED = 320.0f;
 
@@ -447,7 +446,7 @@ void PM_UpdateStepSound()
 	// determine if we are on a ladder
 	fLadder = ( pmove->movetype == MOVETYPE_FLY ) && (pmove->flags & FL_IMMUNE_SLIME) == 0;// IsOnLadder();
 
-	// UNDONE: need defined numbers for run, walk, crouch, crouch run velocities!!!!	
+	// Match HL2's movement thresholds for choosing walking vs running cadence.
 	if( ( pmove->flags & FL_DUCKING) || fLadder )
 	{
 		// Match HL2 CBasePlayer::GetStepSoundVelocities().
