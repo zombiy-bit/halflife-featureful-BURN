@@ -80,6 +80,7 @@ void CL_UnloadParticleMan();
 #endif
 #endif
 
+#include "pm_defs.h"   // Full playermove_s definition used by HUD_PlayerMove.
 #include "pm_shared.h"
 
 #include "r_studioint.h"
