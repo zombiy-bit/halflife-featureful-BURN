@@ -67,6 +67,7 @@ extern void SDHLT_FrameUpdate(double time);
 extern void pm_update_player_movement_state(
 	int onground, int inwater, int walking, int ducking,
 	int frozen, int ontrain, int dead, int spectator);
+extern bool g_onladder;
 
 void CL_LoadParticleMan();
 void CL_UnloadParticleMan();
@@ -544,7 +545,7 @@ void DLLEXPORT HUD_PlayerMove( struct playermove_s *ppmove, int server )
 		pm_update_player_movement_state(
 			ppmove->onground != -1,
 			ppmove->waterlevel > WL_NotInWater,
-			ppmove->movetype == MOVETYPE_WALK,
+			ppmove->movetype == MOVETYPE_WALK && !g_onladder,
 			ducking,
 			(ppmove->flags & FL_FROZEN) != 0,
 			(ppmove->flags & FL_ONTRAIN) != 0,
