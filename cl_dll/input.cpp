@@ -231,7 +231,7 @@ static bool UsesHL2PlayerMovementMode()
 	const int suppressedCapabilities = gHUD.m_suppressedCapabilities;
 	return autofuncs::player.valid && g_iAlive && !gHUD.m_iIntermission &&
 		!gHUD.m_onRope &&
-		!FBitSet(suppressedCapabilities, PLAYER_SUPPRESS_MOVEMENT) &&
+		!(suppressedCapabilities & PLAYER_SUPPRESS_MOVEMENT) &&
 		autofuncs::player.walking && !autofuncs::player.inwater &&
 		!autofuncs::player.ducking && !(in_duck.state & 1) &&
 		!autofuncs::player.frozen && !autofuncs::player.ontrain &&
