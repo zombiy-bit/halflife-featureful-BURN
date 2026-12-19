@@ -19,6 +19,9 @@
 //
 
 #include "windows_lean.h"
+#include "const.h"
+#include "cl_entity.h"
+#include "render_api.h"
 #include "gl_dynamic.h"
 
 #include "hud.h"
@@ -57,6 +60,11 @@
 
 IParticleMan *g_pParticleMan = NULL;
 
+// Xash3D FWGS render API used to create/free engine-owned baked texture objects.
+render_api_t *g_SDHLTRenderAPI = NULL;
+extern void SDHLT_ReloadLightmaps_f(void);
+extern void SDHLT_FrameUpdate(double time);
+
 void CL_LoadParticleMan();
 void CL_UnloadParticleMan();
 
@@ -85,6 +93,17 @@ GLAPI_glBindTexture GL_glBindTexture = nullptr;
 GLAPI_glTexImage2D GL_glTexImage2D = nullptr;
 GLAPI_glTexParameteri GL_glTexParameteri = nullptr;
 
+GLAPI_glBlendFunc GL_glBlendFunc = nullptr;
+GLAPI_glDepthFunc GL_glDepthFunc = nullptr;
+GLAPI_glDepthMask GL_glDepthMask = nullptr;
+GLAPI_glDisable GL_glDisable = nullptr;
+GLAPI_glEnable GL_glEnable = nullptr;
+GLAPI_glGetBooleanv GL_glGetBooleanv = nullptr;
+GLAPI_glGetIntegerv GL_glGetIntegerv = nullptr;
+GLAPI_glGetTexEnviv GL_glGetTexEnviv = nullptr;
+GLAPI_glIsEnabled GL_glIsEnabled = nullptr;
+GLAPI_glTexEnvi GL_glTexEnvi = nullptr;
+
 #ifdef _WIN32
 HMODULE libOpenGL = NULL;
 
@@ -99,6 +118,16 @@ void UnloadOpenGL()
 	libOpenGL = NULL;
 
 	GL_glFogi = NULL;
+	GL_glBlendFunc = NULL;
+	GL_glDepthFunc = NULL;
+	GL_glDepthMask = NULL;
+	GL_glDisable = NULL;
+	GL_glEnable = NULL;
+	GL_glGetBooleanv = NULL;
+	GL_glGetIntegerv = NULL;
+	GL_glGetTexEnviv = NULL;
+	GL_glIsEnabled = NULL;
+	GL_glTexEnvi = NULL;
 }
 
 FARPROC LoadLibFunc(HMODULE lib, const char *name)
@@ -662,6 +691,17 @@ int DLLEXPORT HUD_VidInit()
 				GL_glBindTexture = (GLAPI_glBindTexture)LoadLibFunc(libOpenGL, "glBindTexture");
 				GL_glTexImage2D = (GLAPI_glTexImage2D)LoadLibFunc(libOpenGL, "glTexImage2D");
 				GL_glTexParameteri = (GLAPI_glTexParameteri)LoadLibFunc(libOpenGL, "glTexParameteri");
+
+				GL_glBlendFunc = (GLAPI_glBlendFunc)LoadLibFunc(libOpenGL, "glBlendFunc");
+				GL_glDepthFunc = (GLAPI_glDepthFunc)LoadLibFunc(libOpenGL, "glDepthFunc");
+				GL_glDepthMask = (GLAPI_glDepthMask)LoadLibFunc(libOpenGL, "glDepthMask");
+				GL_glDisable = (GLAPI_glDisable)LoadLibFunc(libOpenGL, "glDisable");
+				GL_glEnable = (GLAPI_glEnable)LoadLibFunc(libOpenGL, "glEnable");
+				GL_glGetBooleanv = (GLAPI_glGetBooleanv)LoadLibFunc(libOpenGL, "glGetBooleanv");
+				GL_glGetIntegerv = (GLAPI_glGetIntegerv)LoadLibFunc(libOpenGL, "glGetIntegerv");
+				GL_glGetTexEnviv = (GLAPI_glGetTexEnviv)LoadLibFunc(libOpenGL, "glGetTexEnviv");
+				GL_glIsEnabled = (GLAPI_glIsEnabled)LoadLibFunc(libOpenGL, "glIsEnabled");
+				GL_glTexEnvi = (GLAPI_glTexEnvi)LoadLibFunc(libOpenGL, "glTexEnvi");
 			}
 
 			if (GL_glFogi)
@@ -794,6 +834,7 @@ void DLLEXPORT HUD_Init()
 	InitInput();
 	ParseDefaultShortcuts(g_DefaultCmdKeys, "default_keys.cfg");
 	gHUD.Init();
+	gEngfuncs.pfnAddCommand("sdhlt_reload_lightmaps", SDHLT_ReloadLightmaps_f);
 #if USE_VGUI
 	Scheme_Init();
 #endif
@@ -854,6 +895,7 @@ Called at start and end of demos to restore to "non"HUD state.
 
 void DLLEXPORT HUD_Reset()
 {
+	SDHLT_ReloadLightmaps_f();
 	gHUD.VidInit();
 }
 
@@ -867,6 +909,7 @@ Called by engine every frame that client .dll is loaded
 
 void DLLEXPORT HUD_Frame( double time )
 {
+	SDHLT_FrameUpdate(time);
 	if (!g_bindingsChecked && !IsAnyXash())
 	{
 		g_bindingsChecked = true;
@@ -1003,6 +1046,9 @@ bool HUD_MessageBox( const char *msg )
 
 void DLLEXPORT HUD_Shutdown()
 {
+	// Release BSPX-created engine texture objects while the render API is still valid.
+	SDHLT_ReloadLightmaps_f();
+	g_SDHLTRenderAPI = NULL;
 	ShutdownInput();
 #if OPENGL_AVAILABLE
 	UnloadOpenGL();
@@ -1022,7 +1068,24 @@ static bool isSomeXash = false;
 extern "C" int DLLEXPORT HUD_GetRenderInterface( int version, void *renderfuncs, void *callback )
 {
 	isSomeXash = true;
-	return 0;
+	g_SDHLTRenderAPI = NULL;
+	if (version != CL_RENDER_INTERFACE_VERSION || !renderfuncs || !callback)
+		return 0;
+
+	g_SDHLTRenderAPI = (render_api_t *)renderfuncs;
+	if (!g_SDHLTRenderAPI->GL_CreateTexture || !g_SDHLTRenderAPI->GL_FreeTexture ||
+		!g_SDHLTRenderAPI->RenderGetParm)
+	{
+		g_SDHLTRenderAPI = NULL;
+		return 0;
+	}
+
+	// This client uses the engine renderer. It only requests texture tools;
+	// leave all render callbacks unset while acknowledging the API version.
+	render_interface_t *callbacks = (render_interface_t *)callback;
+	memset(callbacks, 0, sizeof(*callbacks));
+	callbacks->version = CL_RENDER_INTERFACE_VERSION;
+	return 1;
 }
 
 bool IsAnyXash()

@@ -9,9 +9,18 @@
 // routines for setting up to draw 3DStudio models
 
 #include "windows_lean.h"
+#include "const.h"
+#include "cl_entity.h"
+#include "render_api.h"
 #include "gl_dynamic.h"
 
 #include <cstdlib>
+#include <cstring>
+#include <math.h>
+#include <stdio.h>
+#include <map>
+#include <set>
+#include <string>
 #include "hud.h"
 #include "cl_util.h"
 #include "com_model.h"
@@ -29,10 +38,1630 @@
 #include <vector>
 #include "clamp.h"
 
+// The global studio API is defined below; declare it before the SDHLT helpers.
+extern engine_studio_api_t IEngineStudio;
+extern render_api_t *g_SDHLTRenderAPI;
+
 #if OPENGL_AVAILABLE
 #define GL_CLAMP_TO_EDGE 0x812F
 
 static GLuint g_iBlankTex = 0;
+
+struct SDHLTModelLightmapLayer
+{
+	unsigned int encoding;
+	std::vector<unsigned char> palette, indices, mask;
+};
+struct SDHLTModelLightmapUVEntry
+{
+	unsigned int offset;
+	unsigned short u, v;
+};
+struct SDHLTModelLightmapRecord
+{
+	unsigned int textureWidth, textureHeight, sampleWidth, sampleHeight, recordFlags;
+	unsigned int sourceTextureWidth, sourceTextureHeight, uvFormat, albedoEncoding;
+	unsigned int instanceId, textureIndex;
+	bool hasAtlasAlbedo;
+	std::vector<unsigned char> albedoPalette, albedoIndices;
+	std::vector<unsigned char> alphaMask;
+	std::vector<SDHLTModelLightmapUVEntry> uvMap;
+	std::map<unsigned int, SDHLTModelLightmapLayer> layers;
+	SDHLTModelLightmapRecord()
+		: textureWidth(0), textureHeight(0), sampleWidth(0), sampleHeight(0), recordFlags(0),
+		  sourceTextureWidth(0), sourceTextureHeight(0), uvFormat(0), albedoEncoding(0),
+		  instanceId(0), textureIndex(0), hasAtlasAlbedo(false)
+	{
+	}
+};
+struct SDHLTModelLightmapPreparedLayer
+{
+	int textureIndex;
+	SDHLTModelLightmapPreparedLayer() : textureIndex(0) {}
+};
+struct SDHLTModelLightmapPreparedTexture
+{
+	std::vector<SDHLTModelLightmapPreparedLayer> layers;
+	bool pending;
+	bool failed;
+	unsigned int pendingStyleId;
+	unsigned int pendingNextRow;
+	std::vector<unsigned char> pendingSampleIndices;
+	std::vector<unsigned char> pendingPixels;
+	bool albedoPending;
+	bool albedoReady;
+	unsigned int pendingAlbedoNextRow;
+	std::vector<unsigned char> pendingAlbedoIndices;
+	std::vector<unsigned char> pendingAlbedoPixels;
+	SDHLTModelLightmapPreparedTexture()
+		: pending(false), failed(false), pendingStyleId(0), pendingNextRow(0),
+		  albedoPending(false), albedoReady(false), pendingAlbedoNextRow(0)
+	{
+	}
+};
+static std::map<int, std::map<int, SDHLTModelLightmapRecord> > g_SDHLTModelLightmapRecords;
+static std::map<int, std::map<int, int> > g_SDHLTAlbedoAtlasIndices;
+static int g_SDHLTPrepareBudgetFrame = -100000;
+static unsigned int g_SDHLTPrepareTasksThisFrame = 0;
+static std::vector<unsigned char> g_SDHLTBSPXLumpData;
+static size_t g_SDHLTBSPXCursor = 12u;
+static unsigned int g_SDHLTBSPXRecordCount = 0;
+static unsigned int g_SDHLTBSPXRecordIndex = 0;
+static unsigned long long g_SDHLTBSPXAcceptedBytes = 0;
+static int g_SDHLTLastParseFrame = -100000;
+static bool g_SDHLTBSPXParserActive = false;
+static std::map<int, std::map<int, SDHLTModelLightmapPreparedTexture> > g_SDHLTPreparedStyleTextures;
+static std::map<int, std::map<int, std::vector<int> > > g_SDHLTLastStyleValues;
+static std::map<int, std::map<int, int> > g_SDHLTBakedTextureIndices;
+static std::map<int, std::vector<unsigned int> > g_SDHLTOwnedBakedTextures;
+static size_t g_SDHLTBakedTextureBytes = 0;
+static const size_t SDHLT_MAX_BSPX_PAYLOAD_BYTES = 256u * 1024u * 1024u;
+static const size_t SDHLT_MAX_BAKED_TEXTURE_BYTES = 512u * 1024u * 1024u;
+static std::string g_SDHLTLoadedMap;
+static bool g_SDHLTMapLoadAttempted = false;
+static int g_SDHLTMapLastAttemptFrame = -100000;
+static bool g_SDHLTAllTexturesReady = false;
+static bool g_SDHLTReadyLogged = false;
+static int g_SDHLTFrameSerial = 0;
+static bool g_SDHLTHaveFrameTime = false;
+static double g_SDHLTLastFrameTime = 0.0;
+static model_t* g_SDHLTLastWorldModel = NULL;
+static void* g_SDHLTLastWorldData = NULL;
+static std::set<int> g_SDHLTLoggedInstances;
+static std::set<int> g_SDHLTInvalidInstances;
+static bool g_SDHLTLoggedMissingGL = false;
+
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#endif
+#ifndef GL_FRAMEBUFFER_BINDING
+#define GL_FRAMEBUFFER_BINDING 0x8CA6
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+#ifndef GL_FRAMEBUFFER_COMPLETE
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
+#ifndef GL_TEXTURE_BINDING_2D
+#define GL_TEXTURE_BINDING_2D 0x8069
+#endif
+#ifndef GL_CURRENT_PROGRAM
+#define GL_CURRENT_PROGRAM 0x8B8D
+#endif
+#ifndef GL_COMPILE_STATUS
+#define GL_COMPILE_STATUS 0x8B81
+#endif
+#ifndef GL_LINK_STATUS
+#define GL_LINK_STATUS 0x8B82
+#endif
+#ifndef GL_INFO_LOG_LENGTH
+#define GL_INFO_LOG_LENGTH 0x8B84
+#endif
+#ifndef GL_VERTEX_SHADER
+#define GL_VERTEX_SHADER 0x8B31
+#endif
+#ifndef GL_FRAGMENT_SHADER
+#define GL_FRAGMENT_SHADER 0x8B30
+#endif
+
+typedef GLuint (APIENTRY *SDHLTGLCreateShaderFn)(GLenum);
+typedef void (APIENTRY *SDHLTGLShaderSourceFn)(GLuint, GLsizei, const char * const *, const GLint *);
+typedef void (APIENTRY *SDHLTGLCompileShaderFn)(GLuint);
+typedef void (APIENTRY *SDHLTGLGetShaderivFn)(GLuint, GLenum, GLint *);
+typedef void (APIENTRY *SDHLTGLGetShaderInfoLogFn)(GLuint, GLsizei, GLsizei *, char *);
+typedef void (APIENTRY *SDHLTGLDeleteShaderFn)(GLuint);
+typedef GLuint (APIENTRY *SDHLTGLCreateProgramFn)(void);
+typedef void (APIENTRY *SDHLTGLAttachShaderFn)(GLuint, GLuint);
+typedef void (APIENTRY *SDHLTGLinkProgramFn)(GLuint);
+typedef void (APIENTRY *SDHLTGLGetProgramivFn)(GLuint, GLenum, GLint *);
+typedef void (APIENTRY *SDHLTGLGetProgramInfoLogFn)(GLuint, GLsizei, GLsizei *, char *);
+typedef void (APIENTRY *SDHLTGLDeleteProgramFn)(GLuint);
+typedef void (APIENTRY *SDHLTGLUseProgramFn)(GLuint);
+typedef GLint (APIENTRY *SDHLTGLGetUniformLocationFn)(GLuint, const char *);
+typedef void (APIENTRY *SDHLTGLUniform1iFn)(GLint, GLint);
+typedef void (APIENTRY *SDHLTGLUniform1fFn)(GLint, GLfloat);
+typedef void (APIENTRY *SDHLTGLGenFramebuffersFn)(GLsizei, GLuint *);
+typedef void (APIENTRY *SDHLTGLBindFramebufferFn)(GLenum, GLuint);
+typedef void (APIENTRY *SDHLTGLFramebufferTexture2DFn)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum (APIENTRY *SDHLTGLCheckFramebufferStatusFn)(GLenum);
+typedef void (APIENTRY *SDHLTGLDeleteFramebuffersFn)(GLsizei, const GLuint *);
+typedef void (APIENTRY *SDHLTGLViewportFn)(GLint, GLint, GLsizei, GLsizei);
+typedef void (APIENTRY *SDHLTGLBeginFn)(GLenum);
+typedef void (APIENTRY *SDHLTGLEndFn)(void);
+typedef void (APIENTRY *SDHLTGLTexCoord2fFn)(GLfloat, GLfloat);
+typedef void (APIENTRY *SDHLTGLVertex2fFn)(GLfloat, GLfloat);
+typedef void (APIENTRY *SDHLTGLColorMaskFn)(GLboolean, GLboolean, GLboolean, GLboolean);
+
+struct SDHLTGLComposerAPI
+{
+	bool attempted;
+	bool available;
+	GLuint framebuffer;
+	SDHLTGLCreateShaderFn CreateShader;
+	SDHLTGLShaderSourceFn ShaderSource;
+	SDHLTGLCompileShaderFn CompileShader;
+	SDHLTGLGetShaderivFn GetShaderiv;
+	SDHLTGLGetShaderInfoLogFn GetShaderInfoLog;
+	SDHLTGLDeleteShaderFn DeleteShader;
+	SDHLTGLCreateProgramFn CreateProgram;
+	SDHLTGLAttachShaderFn AttachShader;
+	SDHLTGLinkProgramFn LinkProgram;
+	SDHLTGLGetProgramivFn GetProgramiv;
+	SDHLTGLGetProgramInfoLogFn GetProgramInfoLog;
+	SDHLTGLDeleteProgramFn DeleteProgram;
+	SDHLTGLUseProgramFn UseProgram;
+	SDHLTGLGetUniformLocationFn GetUniformLocation;
+	SDHLTGLUniform1iFn Uniform1i;
+	SDHLTGLUniform1fFn Uniform1f;
+	SDHLTGLGenFramebuffersFn GenFramebuffers;
+	SDHLTGLBindFramebufferFn BindFramebuffer;
+	SDHLTGLFramebufferTexture2DFn FramebufferTexture2D;
+	SDHLTGLCheckFramebufferStatusFn CheckFramebufferStatus;
+	SDHLTGLDeleteFramebuffersFn DeleteFramebuffers;
+	SDHLTGLViewportFn Viewport;
+	SDHLTGLBeginFn Begin;
+	SDHLTGLEndFn End;
+	SDHLTGLTexCoord2fFn TexCoord2f;
+	SDHLTGLVertex2fFn Vertex2f;
+	SDHLTGLColorMaskFn ColorMask;
+
+	SDHLTGLComposerAPI() { memset(this, 0, sizeof(*this)); }
+};
+
+struct SDHLTGPUStyleProgram
+{
+	GLuint program;
+	GLint albedoSampler;
+	std::vector<GLint> styleSamplers;
+	std::vector<GLint> styleIntensities;
+	SDHLTGPUStyleProgram() : program(0), albedoSampler(-1) {}
+};
+
+static SDHLTGLComposerAPI g_SDHLTGLComposer;
+static std::map<unsigned int, SDHLTGPUStyleProgram> g_SDHLTGPUStylePrograms;
+static bool g_SDHLTLoggedGPUComposerFailure = false;
+static void SDHLT_ShutdownGPUComposer();
+
+static const unsigned int SDHLT_MODEL_LIGHTMAP_TAG = 0x53440000u;
+static const unsigned int SDHLT_MODEL_LIGHTMAP_TAG_MASK = 0xFFFF0000u;
+
+static bool SDHLT_IsTaggedEntity(const cl_entity_t* entity)
+{
+	return entity &&
+		(((unsigned int)entity->curstate.iuser1 & SDHLT_MODEL_LIGHTMAP_TAG_MASK) ==
+			SDHLT_MODEL_LIGHTMAP_TAG);
+}
+
+static unsigned int SDHLT_ReadLE32(const unsigned char* p)
+{
+	return (unsigned int)p[0] |
+		((unsigned int)p[1] << 8) |
+		((unsigned int)p[2] << 16) |
+		((unsigned int)p[3] << 24);
+}
+
+static unsigned int SDHLT_GetStudioTextureFlags(const mstudiotexture_t* texture)
+{
+	unsigned int flags = 0;
+	if (texture)
+		memcpy(&flags, &texture->flags, sizeof(flags));
+	return flags;
+}
+
+static void SDHLT_SetStudioTextureFlags(mstudiotexture_t* texture, unsigned int flags)
+{
+	if (texture)
+		memcpy(&texture->flags, &flags, sizeof(flags));
+}
+
+static bool SDHLT_TakePrepareBudget(int frameCount)
+{
+	if (g_SDHLTPrepareBudgetFrame != frameCount)
+	{
+		g_SDHLTPrepareBudgetFrame = frameCount;
+		g_SDHLTPrepareTasksThisFrame = 0;
+	}
+	if (g_SDHLTPrepareTasksThisFrame >= 2u)
+		return false;
+	++g_SDHLTPrepareTasksThisFrame;
+	return true;
+}
+
+static unsigned int SDHLT_PrepareRowsPerBatch(unsigned int textureWidth, unsigned int textureHeight)
+{
+	if (!textureWidth || !textureHeight)
+		return 1u;
+
+	const unsigned int rows = 262144u / textureWidth;
+	if (rows == 0u)
+		return 1u;
+	return rows < textureHeight ? rows : textureHeight;
+}
+
+static unsigned int SDHLT_PrepareBatchEnd(
+	unsigned int firstRow, unsigned int rows, unsigned int textureHeight)
+{
+	if (firstRow >= textureHeight || rows >= textureHeight - firstRow)
+		return textureHeight;
+	return firstRow + rows;
+}
+
+static void SDHLT_ClearModelLightmapState()
+{
+	SDHLT_ShutdownGPUComposer();
+	if (g_SDHLTRenderAPI && g_SDHLTRenderAPI->GL_FreeTexture)
+	{
+		for (std::map<int, std::vector<unsigned int> >::iterator it = g_SDHLTOwnedBakedTextures.begin();
+			it != g_SDHLTOwnedBakedTextures.end(); ++it)
+			for (size_t n = 0; n < it->second.size(); ++n)
+				g_SDHLTRenderAPI->GL_FreeTexture(it->second[n]);
+	}
+	g_SDHLTOwnedBakedTextures.clear();
+	g_SDHLTBakedTextureBytes = 0;
+	g_SDHLTBakedTextureIndices.clear();
+	g_SDHLTModelLightmapRecords.clear();
+	g_SDHLTAlbedoAtlasIndices.clear();
+	g_SDHLTPrepareBudgetFrame = -100000;
+	g_SDHLTPrepareTasksThisFrame = 0;
+	g_SDHLTBSPXLumpData.clear();
+	g_SDHLTBSPXCursor = 12u;
+	g_SDHLTBSPXRecordCount = 0;
+	g_SDHLTBSPXRecordIndex = 0;
+	g_SDHLTBSPXAcceptedBytes = 0;
+	g_SDHLTLastParseFrame = -100000;
+	g_SDHLTBSPXParserActive = false;
+	g_SDHLTPreparedStyleTextures.clear();
+	g_SDHLTLastStyleValues.clear();
+	g_SDHLTLoggedInstances.clear();
+	g_SDHLTInvalidInstances.clear();
+	g_SDHLTAllTexturesReady = false;
+	g_SDHLTReadyLogged = false;
+}
+
+static bool SDHLT_GetCurrentMapPaths(std::string& bspPath, std::string& mapName)
+{
+	if (!gEngfuncs.pfnGetLevelName)
+		return false;
+
+	const char* levelName = gEngfuncs.pfnGetLevelName();
+	if (!levelName || !levelName[0])
+		return false;
+
+	bspPath.assign(levelName);
+	for (size_t i = 0; i < bspPath.size(); ++i)
+	{
+		if (bspPath[i] == '\\')
+			bspPath[i] = '/';
+	}
+
+	if (bspPath.find("maps/") == std::string::npos)
+		bspPath = std::string("maps/") + bspPath;
+	if (bspPath.size() < 4 || bspPath.substr(bspPath.size() - 4) != ".bsp")
+		bspPath += ".bsp";
+
+	const size_t slash = bspPath.find_last_of('/');
+	mapName = (slash == std::string::npos) ? bspPath : bspPath.substr(slash + 1);
+	if (mapName.size() >= 4 && mapName.substr(mapName.size() - 4) == ".bsp")
+		mapName.resize(mapName.size() - 4);
+
+	for (size_t i = 0; i < mapName.size(); ++i)
+	{
+		unsigned char c = (unsigned char)mapName[i];
+		if (c < 32 || mapName[i] == '/' || mapName[i] == '\\' ||
+			mapName[i] == ':' || mapName[i] == '*' || mapName[i] == '?' ||
+			mapName[i] == '"' || mapName[i] == '<' || mapName[i] == '>' ||
+			mapName[i] == '|' || mapName[i] == ' ')
+			mapName[i] = '_';
+	}
+
+	return !mapName.empty();
+}
+
+static bool SDHLT_ParseV4Record(size_t& cursor,
+	SDHLTModelLightmapRecord& item, unsigned long long& payloadBytes)
+{
+	const size_t lumpLength = g_SDHLTBSPXLumpData.size();
+	if (cursor > lumpLength || 72u > lumpLength - cursor)
+		return false;
+	const unsigned char* h = &g_SDHLTBSPXLumpData[cursor];
+	const unsigned int instanceId = SDHLT_ReadLE32(h + 0);
+	const unsigned int modelId = SDHLT_ReadLE32(h + 4);
+	const unsigned int textureIndex = SDHLT_ReadLE32(h + 8);
+	const unsigned int sourceWidth = SDHLT_ReadLE32(h + 12);
+	const unsigned int sourceHeight = SDHLT_ReadLE32(h + 16);
+	const unsigned int atlasWidth = SDHLT_ReadLE32(h + 20);
+	const unsigned int atlasHeight = SDHLT_ReadLE32(h + 24);
+	const unsigned int sampleWidth = SDHLT_ReadLE32(h + 28);
+	const unsigned int sampleHeight = SDHLT_ReadLE32(h + 32);
+	const unsigned int uvChannel = SDHLT_ReadLE32(h + 36);
+	const unsigned int styleCount = SDHLT_ReadLE32(h + 40);
+	const unsigned int styleSentinel = SDHLT_ReadLE32(h + 44);
+	const unsigned int recordFlags = SDHLT_ReadLE32(h + 48);
+	const unsigned int uvFormat = SDHLT_ReadLE32(h + 52);
+	const unsigned int uvMapCount = SDHLT_ReadLE32(h + 56);
+	const unsigned int alphaBytes = SDHLT_ReadLE32(h + 60);
+	const unsigned int albedoEncoding = SDHLT_ReadLE32(h + 64);
+	const unsigned int albedoStreamBytes = SDHLT_ReadLE32(h + 68);
+	cursor += 72u;
+
+	const unsigned long long fullPixels = (unsigned long long)atlasWidth * atlasHeight;
+	const unsigned long long samplePixels = (unsigned long long)sampleWidth * sampleHeight;
+	const unsigned int expectedAlphaBytes =
+		(recordFlags & 1u) ? (unsigned int)((fullPixels + 7ull) / 8ull) : 0u;
+	const bool headerValid =
+		instanceId > 0 && instanceId <= 65535 && modelId == instanceId &&
+		textureIndex < MAXSTUDIOSKINS &&
+		sourceWidth > 0 && sourceHeight > 0 && sourceWidth <= 8192 && sourceHeight <= 8192 &&
+		atlasWidth > 0 && atlasHeight > 0 && atlasWidth <= 8192 && atlasHeight <= 8192 &&
+		sampleWidth > 0 && sampleHeight > 0 && sampleWidth <= 8192 && sampleHeight <= 8192 &&
+		uvChannel == 2 && styleCount > 0 && styleCount <= 64 &&
+		styleSentinel == 0xFFFFFFFFu && (recordFlags & ~1u) == 0 &&
+		uvFormat <= 1 && uvMapCount > 0 && uvMapCount <= 196605u &&
+		alphaBytes == expectedAlphaBytes && albedoEncoding <= 1 &&
+		fullPixels <= 64ull * 1024ull * 1024ull &&
+		samplePixels <= 64ull * 1024ull * 1024ull &&
+		albedoStreamBytes > 0 && albedoStreamBytes <= fullPixels &&
+		(albedoEncoding != 0 || albedoStreamBytes == fullPixels) &&
+		768ull + albedoStreamBytes <= (unsigned long long)(lumpLength - cursor);
+	if (!headerValid)
+		return false;
+
+	item.instanceId = instanceId;
+	item.textureIndex = textureIndex;
+	item.textureWidth = atlasWidth;
+	item.textureHeight = atlasHeight;
+	item.sampleWidth = sampleWidth;
+	item.sampleHeight = sampleHeight;
+	item.recordFlags = recordFlags;
+	item.sourceTextureWidth = sourceWidth;
+	item.sourceTextureHeight = sourceHeight;
+	item.uvFormat = uvFormat;
+	item.albedoEncoding = albedoEncoding;
+	item.hasAtlasAlbedo = true;
+
+	item.albedoPalette.assign(g_SDHLTBSPXLumpData.begin() + cursor,
+		g_SDHLTBSPXLumpData.begin() + cursor + 768u);
+	cursor += 768u;
+	item.albedoIndices.assign(g_SDHLTBSPXLumpData.begin() + cursor,
+		g_SDHLTBSPXLumpData.begin() + cursor + albedoStreamBytes);
+	cursor += albedoStreamBytes;
+	unsigned long long recordBytes = 768ull + albedoStreamBytes;
+	bool hasStyleZero = false;
+
+	for (unsigned int layerIndex = 0; layerIndex < styleCount; ++layerIndex)
+	{
+		if (cursor > lumpLength || 16u > lumpLength - cursor)
+			return false;
+		const unsigned int styleId = SDHLT_ReadLE32(&g_SDHLTBSPXLumpData[cursor + 0]);
+		const unsigned int streamBytes = SDHLT_ReadLE32(&g_SDHLTBSPXLumpData[cursor + 4]);
+		const unsigned int encoding = SDHLT_ReadLE32(&g_SDHLTBSPXLumpData[cursor + 8]);
+		const unsigned int maskBytes = SDHLT_ReadLE32(&g_SDHLTBSPXLumpData[cursor + 12]);
+		cursor += 16u;
+		const unsigned int expectedMaskBytes = (unsigned int)((samplePixels + 7ull) / 8ull);
+		const unsigned long long layerBytes = 768ull + streamBytes + maskBytes;
+		if (styleId >= 64 || item.layers.find(styleId) != item.layers.end() ||
+			encoding > 1 || maskBytes != expectedMaskBytes ||
+			streamBytes == 0 || streamBytes > samplePixels ||
+			(encoding == 0 && streamBytes != samplePixels) ||
+			layerBytes > (unsigned long long)(lumpLength - cursor))
+			return false;
+
+		SDHLTModelLightmapLayer layer;
+		layer.encoding = encoding;
+		layer.palette.assign(g_SDHLTBSPXLumpData.begin() + cursor,
+			g_SDHLTBSPXLumpData.begin() + cursor + 768u);
+		cursor += 768u;
+		layer.indices.assign(g_SDHLTBSPXLumpData.begin() + cursor,
+			g_SDHLTBSPXLumpData.begin() + cursor + streamBytes);
+		cursor += streamBytes;
+		layer.mask.assign(g_SDHLTBSPXLumpData.begin() + cursor,
+			g_SDHLTBSPXLumpData.begin() + cursor + maskBytes);
+		cursor += maskBytes;
+		item.layers[styleId] = layer;
+		recordBytes += 16ull + layerBytes;
+		if (styleId == 0)
+			hasStyleZero = true;
+	}
+	if (!hasStyleZero || alphaBytes > lumpLength - cursor)
+		return false;
+
+	if (alphaBytes)
+	{
+		item.alphaMask.assign(g_SDHLTBSPXLumpData.begin() + cursor,
+			g_SDHLTBSPXLumpData.begin() + cursor + alphaBytes);
+		cursor += alphaBytes;
+	}
+	recordBytes += alphaBytes;
+
+	const unsigned long long uvBytes = (unsigned long long)uvMapCount * 8ull;
+	if (uvBytes > (unsigned long long)(lumpLength - cursor))
+		return false;
+	std::set<unsigned int> seenOffsets;
+	item.uvMap.reserve(uvMapCount);
+	for (unsigned int uvIndex = 0; uvIndex < uvMapCount; ++uvIndex)
+	{
+		const unsigned int offset = SDHLT_ReadLE32(&g_SDHLTBSPXLumpData[cursor]);
+		const unsigned short u = (unsigned short)(g_SDHLTBSPXLumpData[cursor + 4] |
+			(g_SDHLTBSPXLumpData[cursor + 5] << 8));
+		const unsigned short v = (unsigned short)(g_SDHLTBSPXLumpData[cursor + 6] |
+			(g_SDHLTBSPXLumpData[cursor + 7] << 8));
+		cursor += 8u;
+		if (!offset || offset > 64u * 1024u * 1024u ||
+			!seenOffsets.insert(offset).second)
+			return false;
+		SDHLTModelLightmapUVEntry entry;
+		entry.offset = offset;
+		entry.u = u;
+		entry.v = v;
+		item.uvMap.push_back(entry);
+	}
+	recordBytes += uvBytes;
+	if (recordBytes > SDHLT_MAX_BSPX_PAYLOAD_BYTES ||
+		recordBytes > SDHLT_MAX_BSPX_PAYLOAD_BYTES - g_SDHLTBSPXAcceptedBytes)
+		return false;
+	payloadBytes = recordBytes;
+	return item.uvMap.size() == uvMapCount;
+}
+
+static void SDHLT_FinishBSPXParser(bool valid)
+{
+	if (!valid)
+	{
+		g_SDHLTModelLightmapRecords.clear();
+		g_SDHLTBSPXRecordCount = 0;
+	}
+	unsigned int recordTotal = 0;
+	for (std::map<int, std::map<int, SDHLTModelLightmapRecord> >::const_iterator it =
+		g_SDHLTModelLightmapRecords.begin(); it != g_SDHLTModelLightmapRecords.end(); ++it)
+		recordTotal += (unsigned int)it->second.size();
+	g_SDHLTBSPXLumpData.clear();
+	g_SDHLTBSPXCursor = 12u;
+	g_SDHLTBSPXRecordIndex = 0;
+	g_SDHLTBSPXAcceptedBytes = 0;
+	g_SDHLTBSPXParserActive = false;
+	g_SDHLTMapLoadAttempted = true;
+	gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v4 parse %s; %u atlas/material records for %u instance(s)\n",
+		valid ? "complete" : "aborted", valid ? recordTotal : 0u,
+		valid ? (unsigned int)g_SDHLTModelLightmapRecords.size() : 0u);
+}
+
+static void SDHLT_LoadModelLightmapRecords(int frameCount)
+{
+	if (!gEngfuncs.COM_LoadFile || !gEngfuncs.COM_FreeFile)
+		return;
+
+	std::string bspPath;
+	std::string mapName;
+	if (!SDHLT_GetCurrentMapPaths(bspPath, mapName))
+		return;
+
+	if (g_SDHLTLoadedMap != bspPath)
+	{
+		SDHLT_ClearModelLightmapState();
+		g_SDHLTLoadedMap = bspPath;
+		g_SDHLTMapLoadAttempted = false;
+		g_SDHLTMapLastAttemptFrame = -100000;
+	}
+
+	if (!g_SDHLTBSPXParserActive && !g_SDHLTMapLoadAttempted)
+	{
+		if (frameCount - g_SDHLTMapLastAttemptFrame < 30)
+			return;
+		g_SDHLTMapLastAttemptFrame = frameCount;
+
+		int fileLength = 0;
+		unsigned char* fileData = (unsigned char*)gEngfuncs.COM_LoadFile(bspPath.c_str(), 5, &fileLength);
+		if (!fileData || fileLength < 8)
+		{
+			if (fileData)
+				gEngfuncs.COM_FreeFile(fileData);
+			gEngfuncs.Con_DPrintf("SDHLT lightmaps: BSP load failed for '%s' (length %d); will retry\n",
+				bspPath.c_str(), fileLength);
+			return;
+		}
+
+		const unsigned char* lumpData = NULL;
+		int lumpLength = 0;
+		const int scanStart = fileLength - 8;
+		const int scanEnd = (scanStart > 8 + 32 * 128) ? scanStart - (8 + 32 * 128) : 0;
+		bool foundDirectory = false;
+		for (int pos = scanStart; pos >= scanEnd; --pos)
+		{
+			if (memcmp(fileData + pos, "BSPX", 4) != 0)
+				continue;
+			const unsigned int numLumps = SDHLT_ReadLE32(fileData + pos + 4);
+			if (!numLumps || numLumps > 128 ||
+				(unsigned long long)pos + 8ull + (unsigned long long)numLumps * 32ull != (unsigned long long)fileLength)
+				continue;
+			foundDirectory = true;
+			for (unsigned int i = 0; i < numLumps; ++i)
+			{
+				const unsigned char* entry = fileData + pos + 8 + i * 32;
+				if (strncmp((const char*)entry, "SDHLT_MDL_LIGHTING", 24) != 0)
+					continue;
+				const unsigned int offset = SDHLT_ReadLE32(entry + 24);
+				const unsigned int length = SDHLT_ReadLE32(entry + 28);
+				if (offset > (unsigned int)fileLength || length > (unsigned int)fileLength - offset)
+					break;
+				lumpData = fileData + offset;
+				lumpLength = (int)length;
+				break;
+			}
+			break;
+		}
+
+		if (!foundDirectory || !lumpData || lumpLength < 12 ||
+			memcmp(lumpData, "SDML", 4) != 0 || SDHLT_ReadLE32(lumpData + 4) != 4)
+		{
+			gEngfuncs.Con_DPrintf("SDHLT lightmaps: no valid SDML v4 BSPX data in '%s'\n", bspPath.c_str());
+			gEngfuncs.COM_FreeFile(fileData);
+			g_SDHLTMapLoadAttempted = true;
+			return;
+		}
+
+		const unsigned int recordCount = SDHLT_ReadLE32(lumpData + 8);
+		if (recordCount > 131072u)
+		{
+			gEngfuncs.Con_DPrintf("SDHLT lightmaps: SDML v4 record count %u exceeds safety limit\n", recordCount);
+			gEngfuncs.COM_FreeFile(fileData);
+			g_SDHLTMapLoadAttempted = true;
+			return;
+		}
+
+		g_SDHLTBSPXLumpData.assign(lumpData, lumpData + lumpLength);
+		gEngfuncs.COM_FreeFile(fileData);
+		g_SDHLTBSPXCursor = 12u;
+		g_SDHLTBSPXRecordCount = recordCount;
+		g_SDHLTBSPXRecordIndex = 0;
+		g_SDHLTBSPXAcceptedBytes = 0;
+		g_SDHLTLastParseFrame = -100000;
+		g_SDHLTBSPXParserActive = true;
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: queued %u SDML v4 atlas/material records for incremental parsing\n",
+			recordCount);
+		if (!recordCount)
+		{
+			SDHLT_FinishBSPXParser(true);
+			return;
+		}
+	}
+
+	if (!g_SDHLTBSPXParserActive || g_SDHLTLastParseFrame == frameCount)
+		return;
+	if (g_SDHLTBSPXRecordIndex >= g_SDHLTBSPXRecordCount)
+	{
+		SDHLT_FinishBSPXParser(true);
+		return;
+	}
+
+	const unsigned int recordIndex = g_SDHLTBSPXRecordIndex;
+	SDHLTModelLightmapRecord item;
+	unsigned long long payloadBytes = 0;
+	if (!SDHLT_ParseV4Record(g_SDHLTBSPXCursor, item, payloadBytes))
+	{
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: invalid SDML v4 record %u; discarding map lightmap data\n",
+			recordIndex);
+		SDHLT_FinishBSPXParser(false);
+		return;
+	}
+	g_SDHLTModelLightmapRecords[(int)item.instanceId][(int)item.textureIndex] = item;
+	g_SDHLTLastParseFrame = frameCount;
+	g_SDHLTBSPXAcceptedBytes += payloadBytes;
+	++g_SDHLTBSPXRecordIndex;
+	if (g_SDHLTBSPXRecordIndex >= g_SDHLTBSPXRecordCount)
+		SDHLT_FinishBSPXParser(true);
+}
+
+static bool SDHLT_UnpackStyleIndices(const SDHLTModelLightmapLayer& layer,
+	std::vector<unsigned char>& output, size_t expected)
+{
+	output.clear();
+	if (layer.encoding == 0)
+	{
+		if (layer.indices.size() != expected) return false;
+		output = layer.indices;
+		return true;
+	}
+	if (layer.encoding != 1) return false;
+	size_t cursor = 0;
+	output.reserve(expected);
+	while (cursor < layer.indices.size() && output.size() < expected)
+	{
+		const unsigned int control = layer.indices[cursor++];
+		const size_t count = (control & 0x80u) ? ((control & 0x7Fu) + 1u) : (control + 1u);
+		if (count > expected - output.size()) return false;
+		if (control & 0x80u)
+		{
+			if (cursor >= layer.indices.size()) return false;
+			output.insert(output.end(), count, layer.indices[cursor++]);
+		}
+		else
+		{
+			if (count > layer.indices.size() - cursor) return false;
+			output.insert(output.end(), layer.indices.begin() + cursor, layer.indices.begin() + cursor + count);
+			cursor += count;
+		}
+	}
+	return cursor == layer.indices.size() && output.size() == expected;
+}
+
+static bool SDHLT_LoadGPUComposerAPI()
+{
+	if (g_SDHLTGLComposer.attempted)
+		return g_SDHLTGLComposer.available;
+
+	g_SDHLTGLComposer.attempted = true;
+	if (!g_SDHLTRenderAPI || !g_SDHLTRenderAPI->GL_GetProcAddress ||
+		!g_SDHLTRenderAPI->GL_Bind || !g_SDHLTRenderAPI->GL_SelectTexture ||
+		!g_SDHLTRenderAPI->GL_CleanUpTextureUnits ||
+		!GL_glGetIntegerv || !GL_glGetBooleanv || !GL_glIsEnabled ||
+		!GL_glEnable || !GL_glDisable || !GL_glDepthMask)
+		return false;
+
+#define SDHLT_GET_GL_PROC(member, type, name) \
+	g_SDHLTGLComposer.member = (type)g_SDHLTRenderAPI->GL_GetProcAddress(name)
+#define SDHLT_GET_GL_PROC_ALT(member, type, coreName, extName) \
+	do { \
+		g_SDHLTGLComposer.member = (type)g_SDHLTRenderAPI->GL_GetProcAddress(coreName); \
+		if (!g_SDHLTGLComposer.member) \
+			g_SDHLTGLComposer.member = (type)g_SDHLTRenderAPI->GL_GetProcAddress(extName); \
+	} while (0)
+
+	SDHLT_GET_GL_PROC(CreateShader, SDHLTGLCreateShaderFn, "glCreateShader");
+	SDHLT_GET_GL_PROC(ShaderSource, SDHLTGLShaderSourceFn, "glShaderSource");
+	SDHLT_GET_GL_PROC(CompileShader, SDHLTGLCompileShaderFn, "glCompileShader");
+	SDHLT_GET_GL_PROC(GetShaderiv, SDHLTGLGetShaderivFn, "glGetShaderiv");
+	SDHLT_GET_GL_PROC(GetShaderInfoLog, SDHLTGLGetShaderInfoLogFn, "glGetShaderInfoLog");
+	SDHLT_GET_GL_PROC(DeleteShader, SDHLTGLDeleteShaderFn, "glDeleteShader");
+	SDHLT_GET_GL_PROC(CreateProgram, SDHLTGLCreateProgramFn, "glCreateProgram");
+	SDHLT_GET_GL_PROC(AttachShader, SDHLTGLAttachShaderFn, "glAttachShader");
+	SDHLT_GET_GL_PROC(LinkProgram, SDHLTGLinkProgramFn, "glLinkProgram");
+	SDHLT_GET_GL_PROC(GetProgramiv, SDHLTGLGetProgramivFn, "glGetProgramiv");
+	SDHLT_GET_GL_PROC(GetProgramInfoLog, SDHLTGLGetProgramInfoLogFn, "glGetProgramInfoLog");
+	SDHLT_GET_GL_PROC(DeleteProgram, SDHLTGLDeleteProgramFn, "glDeleteProgram");
+	SDHLT_GET_GL_PROC(UseProgram, SDHLTGLUseProgramFn, "glUseProgram");
+	SDHLT_GET_GL_PROC(GetUniformLocation, SDHLTGLGetUniformLocationFn, "glGetUniformLocation");
+	SDHLT_GET_GL_PROC(Uniform1i, SDHLTGLUniform1iFn, "glUniform1i");
+	SDHLT_GET_GL_PROC(Uniform1f, SDHLTGLUniform1fFn, "glUniform1f");
+
+	SDHLT_GET_GL_PROC_ALT(GenFramebuffers, SDHLTGLGenFramebuffersFn,
+		"glGenFramebuffers", "glGenFramebuffersEXT");
+	SDHLT_GET_GL_PROC_ALT(BindFramebuffer, SDHLTGLBindFramebufferFn,
+		"glBindFramebuffer", "glBindFramebufferEXT");
+	SDHLT_GET_GL_PROC_ALT(FramebufferTexture2D, SDHLTGLFramebufferTexture2DFn,
+		"glFramebufferTexture2D", "glFramebufferTexture2DEXT");
+	SDHLT_GET_GL_PROC_ALT(CheckFramebufferStatus, SDHLTGLCheckFramebufferStatusFn,
+		"glCheckFramebufferStatus", "glCheckFramebufferStatusEXT");
+	SDHLT_GET_GL_PROC_ALT(DeleteFramebuffers, SDHLTGLDeleteFramebuffersFn,
+		"glDeleteFramebuffers", "glDeleteFramebuffersEXT");
+
+	SDHLT_GET_GL_PROC(Viewport, SDHLTGLViewportFn, "glViewport");
+	SDHLT_GET_GL_PROC(Begin, SDHLTGLBeginFn, "glBegin");
+	SDHLT_GET_GL_PROC(End, SDHLTGLEndFn, "glEnd");
+	SDHLT_GET_GL_PROC(TexCoord2f, SDHLTGLTexCoord2fFn, "glTexCoord2f");
+	SDHLT_GET_GL_PROC(Vertex2f, SDHLTGLVertex2fFn, "glVertex2f");
+	SDHLT_GET_GL_PROC(ColorMask, SDHLTGLColorMaskFn, "glColorMask");
+
+#undef SDHLT_GET_GL_PROC
+#undef SDHLT_GET_GL_PROC_ALT
+
+	g_SDHLTGLComposer.available =
+		g_SDHLTGLComposer.CreateShader && g_SDHLTGLComposer.ShaderSource &&
+		g_SDHLTGLComposer.CompileShader && g_SDHLTGLComposer.GetShaderiv &&
+		g_SDHLTGLComposer.DeleteShader && g_SDHLTGLComposer.CreateProgram &&
+		g_SDHLTGLComposer.AttachShader && g_SDHLTGLComposer.LinkProgram &&
+		g_SDHLTGLComposer.GetProgramiv && g_SDHLTGLComposer.DeleteProgram &&
+		g_SDHLTGLComposer.UseProgram && g_SDHLTGLComposer.GetUniformLocation &&
+		g_SDHLTGLComposer.Uniform1i && g_SDHLTGLComposer.Uniform1f &&
+		g_SDHLTGLComposer.GenFramebuffers && g_SDHLTGLComposer.BindFramebuffer &&
+		g_SDHLTGLComposer.FramebufferTexture2D && g_SDHLTGLComposer.CheckFramebufferStatus &&
+		g_SDHLTGLComposer.DeleteFramebuffers && g_SDHLTGLComposer.Viewport &&
+		g_SDHLTGLComposer.Begin && g_SDHLTGLComposer.End &&
+		g_SDHLTGLComposer.TexCoord2f && g_SDHLTGLComposer.Vertex2f &&
+		g_SDHLTGLComposer.ColorMask;
+
+	if (!g_SDHLTGLComposer.available && !g_SDHLTLoggedGPUComposerFailure)
+	{
+		g_SDHLTLoggedGPUComposerFailure = true;
+		gEngfuncs.Con_Printf("SDHLT lightmaps: GPU style compositor requires GLSL and framebuffer-object support; v3 textures skipped\n");
+	}
+	return g_SDHLTGLComposer.available;
+}
+
+static void SDHLT_ShutdownGPUComposer()
+{
+	if (g_SDHLTGLComposer.DeleteProgram)
+	{
+		for (std::map<unsigned int, SDHLTGPUStyleProgram>::iterator it = g_SDHLTGPUStylePrograms.begin();
+			it != g_SDHLTGPUStylePrograms.end(); ++it)
+			if (it->second.program)
+				g_SDHLTGLComposer.DeleteProgram(it->second.program);
+	}
+	g_SDHLTGPUStylePrograms.clear();
+
+	if (g_SDHLTGLComposer.framebuffer && g_SDHLTGLComposer.DeleteFramebuffers)
+		g_SDHLTGLComposer.DeleteFramebuffers(1, &g_SDHLTGLComposer.framebuffer);
+
+	g_SDHLTGLComposer = SDHLTGLComposerAPI();
+	g_SDHLTLoggedGPUComposerFailure = false;
+}
+
+static bool SDHLT_CompileGPUShader(GLenum shaderType, const std::string& source, GLuint& shader)
+{
+	shader = g_SDHLTGLComposer.CreateShader(shaderType);
+	if (!shader)
+		return false;
+
+	const char* sourcePtr = source.c_str();
+	g_SDHLTGLComposer.ShaderSource(shader, 1, &sourcePtr, NULL);
+	g_SDHLTGLComposer.CompileShader(shader);
+
+	GLint compiled = 0;
+	g_SDHLTGLComposer.GetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+	if (!compiled)
+	{
+		if (g_SDHLTGLComposer.GetShaderInfoLog)
+		{
+			GLint logLength = 0;
+			g_SDHLTGLComposer.GetShaderiv(shader, GL_INFO_LOG_LENGTH, &logLength);
+			if (logLength > 1 && logLength < 8192)
+			{
+				std::vector<char> log((size_t)logLength + 1u, 0);
+				g_SDHLTGLComposer.GetShaderInfoLog(shader, logLength, NULL, &log[0]);
+				gEngfuncs.Con_DPrintf("SDHLT lightmaps: GLSL shader compile failed: %s\n", &log[0]);
+			}
+		}
+		g_SDHLTGLComposer.DeleteShader(shader);
+		shader = 0;
+		return false;
+	}
+	return true;
+}
+
+static SDHLTGPUStyleProgram* SDHLT_GetGPUStyleProgram(unsigned int layerCount)
+{
+	std::map<unsigned int, SDHLTGPUStyleProgram>::iterator existing =
+		g_SDHLTGPUStylePrograms.find(layerCount);
+	if (existing != g_SDHLTGPUStylePrograms.end())
+		return &existing->second;
+	if (!layerCount || layerCount > 63 || !SDHLT_LoadGPUComposerAPI())
+		return NULL;
+
+	std::string vertexSource =
+		"#version 120\n"
+		"void main(void)\n"
+		"{\n"
+		"    gl_Position = gl_Vertex;\n"
+		"    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
+		"}\n";
+
+	std::string fragmentSource =
+		"#version 120\n"
+		"uniform sampler2D uAlbedo;\n";
+	for (unsigned int i = 0; i < layerCount; ++i)
+	{
+		char uniformName[64];
+		snprintf(uniformName, sizeof(uniformName), "uniform sampler2D uStyle%u;\n", i);
+		fragmentSource += uniformName;
+		snprintf(uniformName, sizeof(uniformName), "uniform float uIntensity%u;\n", i);
+		fragmentSource += uniformName;
+	}
+	fragmentSource +=
+		"void main(void)\n"
+		"{\n"
+		"    vec2 uv = gl_TexCoord[0].st;\n"
+		"    vec4 base = texture2D(uAlbedo, uv);\n"
+		"    vec3 lighting = vec3(0.0);\n";
+	for (unsigned int i = 0; i < layerCount; ++i)
+	{
+		char expression[96];
+		snprintf(expression, sizeof(expression),
+			"    lighting += texture2D(uStyle%u, uv).rgb * uIntensity%u;\n", i, i);
+		fragmentSource += expression;
+	}
+	fragmentSource +=
+		"    gl_FragColor = vec4(base.rgb * clamp(lighting, 0.0, 1.0), base.a);\n"
+		"}\n";
+
+	GLuint vertexShader = 0;
+	GLuint fragmentShader = 0;
+	if (!SDHLT_CompileGPUShader(GL_VERTEX_SHADER, vertexSource, vertexShader))
+		return NULL;
+	if (!SDHLT_CompileGPUShader(GL_FRAGMENT_SHADER, fragmentSource, fragmentShader))
+	{
+		g_SDHLTGLComposer.DeleteShader(vertexShader);
+		return NULL;
+	}
+
+	SDHLTGPUStyleProgram result;
+	result.program = g_SDHLTGLComposer.CreateProgram();
+	if (!result.program)
+	{
+		g_SDHLTGLComposer.DeleteShader(vertexShader);
+		g_SDHLTGLComposer.DeleteShader(fragmentShader);
+		return NULL;
+	}
+	g_SDHLTGLComposer.AttachShader(result.program, vertexShader);
+	g_SDHLTGLComposer.AttachShader(result.program, fragmentShader);
+	g_SDHLTGLComposer.LinkProgram(result.program);
+	g_SDHLTGLComposer.DeleteShader(vertexShader);
+	g_SDHLTGLComposer.DeleteShader(fragmentShader);
+
+	GLint linked = 0;
+	g_SDHLTGLComposer.GetProgramiv(result.program, GL_LINK_STATUS, &linked);
+	if (!linked)
+	{
+		if (g_SDHLTGLComposer.GetProgramInfoLog)
+		{
+			GLint logLength = 0;
+			g_SDHLTGLComposer.GetProgramiv(result.program, GL_INFO_LOG_LENGTH, &logLength);
+			if (logLength > 1 && logLength < 8192)
+			{
+				std::vector<char> log((size_t)logLength + 1u, 0);
+				g_SDHLTGLComposer.GetProgramInfoLog(result.program, logLength, NULL, &log[0]);
+				gEngfuncs.Con_DPrintf("SDHLT lightmaps: GLSL program link failed: %s\n", &log[0]);
+			}
+		}
+		g_SDHLTGLComposer.DeleteProgram(result.program);
+		return NULL;
+	}
+
+	result.albedoSampler = g_SDHLTGLComposer.GetUniformLocation(result.program, "uAlbedo");
+	if (result.albedoSampler < 0)
+	{
+		g_SDHLTGLComposer.DeleteProgram(result.program);
+		return NULL;
+	}
+	for (unsigned int i = 0; i < layerCount; ++i)
+	{
+		char uniformName[64];
+		snprintf(uniformName, sizeof(uniformName), "uStyle%u", i);
+		result.styleSamplers.push_back(g_SDHLTGLComposer.GetUniformLocation(result.program, uniformName));
+		snprintf(uniformName, sizeof(uniformName), "uIntensity%u", i);
+		result.styleIntensities.push_back(g_SDHLTGLComposer.GetUniformLocation(result.program, uniformName));
+		if (result.styleSamplers.back() < 0 || result.styleIntensities.back() < 0)
+		{
+			g_SDHLTGLComposer.DeleteProgram(result.program);
+			return NULL;
+		}
+	}
+
+	g_SDHLTGPUStylePrograms[layerCount] = result;
+	return &g_SDHLTGPUStylePrograms[layerCount];
+}
+
+static bool SDHLT_RenderGPUStyleComposite(
+	int sourceTexture, int outputTexture,
+	const SDHLTModelLightmapPreparedTexture& prepared,
+	const std::vector<int>& currentScales,
+	unsigned int width, unsigned int height)
+{
+	if (!SDHLT_LoadGPUComposerAPI() || !g_SDHLTRenderAPI->RenderGetParm ||
+		!g_SDHLTRenderAPI->GL_CreateTexture || !GL_glGetIntegerv ||
+		!GL_glGetBooleanv || !GL_glIsEnabled || !GL_glEnable ||
+		!GL_glDisable || !GL_glDepthMask)
+		return false;
+
+	const unsigned int layerCount = (unsigned int)prepared.layers.size();
+	const int maxImageUnits = (int)g_SDHLTRenderAPI->RenderGetParm(PARM_MAX_IMAGE_UNITS, 0);
+	if (!layerCount || layerCount != currentScales.size() ||
+		maxImageUnits <= 1 || layerCount + 1u > (unsigned int)maxImageUnits)
+	{
+		if (!g_SDHLTLoggedGPUComposerFailure)
+		{
+			g_SDHLTLoggedGPUComposerFailure = true;
+			gEngfuncs.Con_Printf("SDHLT lightmaps: style layer count exceeds available GPU image units (%u layers, %d units)\n",
+				layerCount, maxImageUnits);
+		}
+		return false;
+	}
+
+	SDHLTGPUStyleProgram* program = SDHLT_GetGPUStyleProgram(layerCount);
+	if (!program)
+		return false;
+
+	if (!g_SDHLTGLComposer.framebuffer)
+		g_SDHLTGLComposer.GenFramebuffers(1, &g_SDHLTGLComposer.framebuffer);
+	if (!g_SDHLTGLComposer.framebuffer)
+		return false;
+
+	GLint oldFramebuffer = 0;
+	GLint oldProgram = 0;
+	GLint oldViewport[4] = { 0, 0, 0, 0 };
+	GLboolean oldDepthMask = GL_TRUE;
+	GLboolean oldColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+	GL_glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFramebuffer);
+	GL_glGetIntegerv(GL_CURRENT_PROGRAM, &oldProgram);
+	GL_glGetIntegerv(GL_VIEWPORT, oldViewport);
+	GL_glGetBooleanv(GL_DEPTH_WRITEMASK, &oldDepthMask);
+	GL_glGetBooleanv(GL_COLOR_WRITEMASK, oldColorMask);
+
+	const GLenum caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_ALPHA_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_STENCIL_TEST };
+	GLboolean wasEnabled[sizeof(caps) / sizeof(caps[0])];
+	for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i)
+		wasEnabled[i] = GL_glIsEnabled(caps[i]);
+
+	bool rendered = false;
+	GLint outputGLTexture = 0;
+	g_SDHLTRenderAPI->GL_SelectTexture(0);
+	g_SDHLTRenderAPI->GL_Bind(0, (unsigned int)outputTexture);
+	GL_glGetIntegerv(GL_TEXTURE_BINDING_2D, &outputGLTexture);
+
+	if (outputGLTexture > 0)
+	{
+		g_SDHLTGLComposer.BindFramebuffer(GL_FRAMEBUFFER, g_SDHLTGLComposer.framebuffer);
+		g_SDHLTGLComposer.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+			GL_TEXTURE_2D, (GLuint)outputGLTexture, 0);
+
+		if (g_SDHLTGLComposer.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+		{
+			for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i)
+				GL_glDisable(caps[i]);
+			GL_glDepthMask(GL_FALSE);
+			g_SDHLTGLComposer.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+			g_SDHLTGLComposer.Viewport(0, 0, (GLsizei)width, (GLsizei)height);
+
+			g_SDHLTRenderAPI->GL_Bind(0, (unsigned int)sourceTexture);
+			for (unsigned int i = 0; i < layerCount; ++i)
+				g_SDHLTRenderAPI->GL_Bind((int)i + 1, (unsigned int)prepared.layers[i].textureIndex);
+
+			g_SDHLTGLComposer.UseProgram(program->program);
+			g_SDHLTGLComposer.Uniform1i(program->albedoSampler, 0);
+			for (unsigned int i = 0; i < layerCount; ++i)
+			{
+				g_SDHLTGLComposer.Uniform1i(program->styleSamplers[i], (GLint)i + 1);
+				const float intensity = (currentScales[i] > 0) ? (float)currentScales[i] / 256.0f : 0.0f;
+				g_SDHLTGLComposer.Uniform1f(program->styleIntensities[i], intensity);
+			}
+
+			g_SDHLTRenderAPI->GL_SelectTexture(0);
+			g_SDHLTGLComposer.Begin(GL_TRIANGLE_STRIP);
+			g_SDHLTGLComposer.TexCoord2f(0.0f, 0.0f);
+			g_SDHLTGLComposer.Vertex2f(-1.0f, -1.0f);
+			g_SDHLTGLComposer.TexCoord2f(1.0f, 0.0f);
+			g_SDHLTGLComposer.Vertex2f(1.0f, -1.0f);
+			g_SDHLTGLComposer.TexCoord2f(0.0f, 1.0f);
+			g_SDHLTGLComposer.Vertex2f(-1.0f, 1.0f);
+			g_SDHLTGLComposer.TexCoord2f(1.0f, 1.0f);
+			g_SDHLTGLComposer.Vertex2f(1.0f, 1.0f);
+			g_SDHLTGLComposer.End();
+
+			rendered = true;
+		}
+		else if (!g_SDHLTLoggedGPUComposerFailure)
+		{
+			g_SDHLTLoggedGPUComposerFailure = true;
+			gEngfuncs.Con_Printf("SDHLT lightmaps: GPU composite framebuffer is incomplete\n");
+		}
+	}
+
+	g_SDHLTGLComposer.BindFramebuffer(GL_FRAMEBUFFER, (GLuint)oldFramebuffer);
+	g_SDHLTGLComposer.Viewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
+	g_SDHLTGLComposer.UseProgram((GLuint)oldProgram);
+	GL_glDepthMask(oldDepthMask);
+	g_SDHLTGLComposer.ColorMask(oldColorMask[0], oldColorMask[1], oldColorMask[2], oldColorMask[3]);
+	for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i)
+	{
+		if (wasEnabled[i]) GL_glEnable(caps[i]);
+		else GL_glDisable(caps[i]);
+	}
+
+	g_SDHLTRenderAPI->GL_SelectTexture((int)layerCount);
+	g_SDHLTRenderAPI->GL_CleanUpTextureUnits(1);
+	g_SDHLTRenderAPI->GL_SelectTexture(0);
+	return rendered;
+}
+
+static int SDHLT_CreateAlbedoAtlasTexture(int instanceId, int textureIndex,
+	const SDHLTModelLightmapRecord& data,
+	SDHLTModelLightmapPreparedTexture& prepared, int frameCount)
+{
+	std::map<int, int>::const_iterator existing = g_SDHLTAlbedoAtlasIndices[instanceId].find(textureIndex);
+	if (existing != g_SDHLTAlbedoAtlasIndices[instanceId].end())
+		return existing->second;
+	if (!data.hasAtlasAlbedo || data.albedoPalette.size() != 768u ||
+		!g_SDHLTRenderAPI || !g_SDHLTRenderAPI->GL_CreateTexture)
+		return 0;
+
+	const size_t pixels = (size_t)data.textureWidth * data.textureHeight;
+	if (!pixels || pixels > 64u * 1024u * 1024u ||
+		data.alphaMask.size() != ((data.recordFlags & 1u) ? (pixels + 7u) / 8u : 0u))
+		return 0;
+	const unsigned long long bytes = (unsigned long long)pixels * 4ull;
+	if (bytes > (unsigned long long)(SDHLT_MAX_BAKED_TEXTURE_BYTES - g_SDHLTBakedTextureBytes))
+	{
+		gEngfuncs.Con_Printf("SDHLT lightmaps: albedo atlas exceeds the 512 MiB texture budget; instance %d material %d skipped\n",
+			instanceId, textureIndex);
+		return 0;
+	}
+
+	if (!prepared.albedoPending && !prepared.albedoReady)
+	{
+		SDHLTModelLightmapLayer encoded;
+		encoded.encoding = data.albedoEncoding;
+		encoded.palette = data.albedoPalette;
+		encoded.indices = data.albedoIndices;
+		if (!SDHLT_UnpackStyleIndices(encoded, prepared.pendingAlbedoIndices, pixels))
+			return 0;
+		prepared.pendingAlbedoPixels.assign(pixels * 4u, 255u);
+		prepared.pendingAlbedoNextRow = 0;
+		prepared.albedoPending = true;
+	}
+
+	if (!prepared.albedoPending)
+		return 0;
+	if (!SDHLT_TakePrepareBudget(frameCount))
+		return 0;
+
+	const unsigned int rowsPerBatch = SDHLT_PrepareRowsPerBatch(data.textureWidth, data.textureHeight);
+	const unsigned int endRow = SDHLT_PrepareBatchEnd(
+		prepared.pendingAlbedoNextRow, rowsPerBatch, data.textureHeight);
+	for (unsigned int y = prepared.pendingAlbedoNextRow; y < endRow; ++y)
+	{
+		const size_t rowStart = (size_t)y * data.textureWidth;
+		for (unsigned int x = 0; x < data.textureWidth; ++x)
+		{
+			const size_t pixel = rowStart + x;
+			const unsigned int paletteIndex = prepared.pendingAlbedoIndices[pixel];
+			prepared.pendingAlbedoPixels[pixel * 4u + 0u] = data.albedoPalette[paletteIndex * 3u + 0u];
+			prepared.pendingAlbedoPixels[pixel * 4u + 1u] = data.albedoPalette[paletteIndex * 3u + 1u];
+			prepared.pendingAlbedoPixels[pixel * 4u + 2u] = data.albedoPalette[paletteIndex * 3u + 2u];
+			if (!data.alphaMask.empty() &&
+				!(data.alphaMask[pixel >> 3] & (1u << (pixel & 7u))))
+				prepared.pendingAlbedoPixels[pixel * 4u + 3u] = 0u;
+		}
+	}
+	prepared.pendingAlbedoNextRow = endRow;
+	if (prepared.pendingAlbedoNextRow < data.textureHeight)
+		return 0;
+
+	char atlasName[256];
+	snprintf(atlasName, sizeof(atlasName), "*sdhl4_albedo_%04d_%02d", instanceId, textureIndex);
+	texFlags_t flags = (texFlags_t)(TF_COLORMAP | TF_NOMIPMAP | TF_ALLOW_NEAREST);
+	if (!data.alphaMask.empty())
+		flags = (texFlags_t)(flags | TF_HAS_ALPHA);
+	const int atlasTexture = g_SDHLTRenderAPI->GL_CreateTexture(
+		atlasName, (int)data.textureWidth, (int)data.textureHeight,
+		&prepared.pendingAlbedoPixels[0], flags);
+	if (atlasTexture <= 0)
+	{
+		prepared.albedoPending = false;
+		prepared.pendingAlbedoIndices.clear();
+		prepared.pendingAlbedoPixels.clear();
+		return 0;
+	}
+
+	g_SDHLTAlbedoAtlasIndices[instanceId][textureIndex] = atlasTexture;
+	g_SDHLTOwnedBakedTextures[instanceId].push_back((unsigned int)atlasTexture);
+	g_SDHLTBakedTextureBytes += pixels * 4u;
+	prepared.albedoPending = false;
+	prepared.albedoReady = true;
+	prepared.pendingAlbedoIndices.clear();
+	prepared.pendingAlbedoPixels.clear();
+	return atlasTexture;
+}
+
+static bool SDHLT_CreateBakedTextures(int instanceId, studiohdr_t* sourceHeader, int frameCount)
+{
+	if (!g_SDHLTRenderAPI || !g_SDHLTRenderAPI->GL_CreateTexture ||
+		!g_SDHLTRenderAPI->GL_FreeTexture || !g_SDHLTRenderAPI->RenderGetParm)
+	{
+		if (!g_SDHLTLoggedMissingGL)
+		{
+			g_SDHLTLoggedMissingGL = true;
+			gEngfuncs.Con_Printf("SDHLT lightmaps: Xash3D render API v37 texture/lightstyle functions are unavailable\n");
+		}
+		return false;
+	}
+	if (sourceHeader && (sourceHeader->textureindex <= 0 || sourceHeader->numtextures <= 0 ||
+		sourceHeader->numtextures > MAXSTUDIOSKINS))
+		return false;
+	if (!SDHLT_LoadGPUComposerAPI())
+		return false;
+
+	const int maxImageUnits = (int)g_SDHLTRenderAPI->RenderGetParm(PARM_MAX_IMAGE_UNITS, 0);
+	if (maxImageUnits <= 1)
+		return false;
+
+	std::map<int, std::map<int, SDHLTModelLightmapRecord> >::const_iterator records =
+		g_SDHLTModelLightmapRecords.find(instanceId);
+	if (records == g_SDHLTModelLightmapRecords.end())
+		return false;
+	const std::map<int, SDHLTModelLightmapRecord>* recordMap = &records->second;
+
+	mstudiotexture_t* sourceTextures = sourceHeader ?
+		(mstudiotexture_t*)((byte*)sourceHeader + sourceHeader->textureindex) : NULL;
+	unsigned int updatedCount = 0;
+	for (std::map<int, SDHLTModelLightmapRecord>::const_iterator rec = recordMap->begin();
+		rec != recordMap->end(); ++rec)
+	{
+		const int ti = rec->first;
+		const SDHLTModelLightmapRecord& data = rec->second;
+		const unsigned int expectedSourceWidth = data.sourceTextureWidth ? data.sourceTextureWidth : data.textureWidth;
+		const unsigned int expectedSourceHeight = data.sourceTextureHeight ? data.sourceTextureHeight : data.textureHeight;
+		if (ti < 0 || ti >= MAXSTUDIOSKINS)
+			continue;
+		if (sourceHeader &&
+			(ti >= sourceHeader->numtextures ||
+			 sourceTextures[ti].width != (int)expectedSourceWidth ||
+			 sourceTextures[ti].height != (int)expectedSourceHeight ||
+			 sourceTextures[ti].index <= 0))
+			continue;
+		if (!sourceHeader && !data.hasAtlasAlbedo)
+			continue;
+		if (data.layers.empty() || data.layers.size() + 1u > (unsigned int)maxImageUnits)
+		{
+			if (!g_SDHLTLoggedGPUComposerFailure)
+			{
+				g_SDHLTLoggedGPUComposerFailure = true;
+				gEngfuncs.Con_Printf("SDHLT lightmaps: material %d needs %u GPU texture units (available %d); GPU style composition skipped\n",
+					ti, (unsigned int)data.layers.size() + 1u, maxImageUnits);
+			}
+			continue;
+		}
+
+		SDHLTModelLightmapPreparedTexture& prepared = g_SDHLTPreparedStyleTextures[instanceId][ti];
+		const int sourceTexture = data.hasAtlasAlbedo ?
+			SDHLT_CreateAlbedoAtlasTexture(instanceId, ti, data, prepared, frameCount) :
+			(sourceTextures ? sourceTextures[ti].index : 0);
+		if (sourceTexture <= 0)
+			continue;
+
+		const size_t fullPixels = (size_t)data.textureWidth * data.textureHeight;
+		const size_t samplePixels = (size_t)data.sampleWidth * data.sampleHeight;
+		if (!fullPixels || !samplePixels || fullPixels > 64u * 1024u * 1024u ||
+			samplePixels > 64u * 1024u * 1024u)
+			continue;
+
+		std::vector<int> currentScales;
+		for (std::map<unsigned int, SDHLTModelLightmapLayer>::const_iterator layerIt = data.layers.begin();
+			layerIt != data.layers.end(); ++layerIt)
+		{
+			int scale = (int)g_SDHLTRenderAPI->RenderGetParm(PARM_LIGHTSTYLEVALUE, (int)layerIt->first);
+			if (scale < 0) scale = 0;
+			currentScales.push_back(scale);
+		}
+
+		std::map<int, std::vector<int> >::const_iterator previousScales =
+			g_SDHLTLastStyleValues[instanceId].find(ti);
+		std::map<int, int>::const_iterator existingTexture =
+			g_SDHLTBakedTextureIndices[instanceId].find(ti);
+		const bool isNewOutput = existingTexture == g_SDHLTBakedTextureIndices[instanceId].end();
+		if (!isNewOutput && previousScales != g_SDHLTLastStyleValues[instanceId].end() &&
+			previousScales->second == currentScales)
+			continue;
+
+		const unsigned long long layerBytes = (unsigned long long)fullPixels * 4ull;
+		const size_t remainingLayers = data.layers.size() > prepared.layers.size() ?
+			data.layers.size() - prepared.layers.size() : 0u;
+		const unsigned long long requiredBytes = layerBytes * remainingLayers +
+			(isNewOutput ? layerBytes : 0ull);
+		if (requiredBytes > (unsigned long long)(SDHLT_MAX_BAKED_TEXTURE_BYTES - g_SDHLTBakedTextureBytes))
+		{
+			gEngfuncs.Con_Printf("SDHLT lightmaps: GPU style textures exceed the 512 MiB texture budget; instance %d texture %d skipped\n",
+				instanceId, ti);
+			continue;
+		}
+		if (prepared.failed)
+			continue;
+		if (prepared.layers.size() < data.layers.size())
+		{
+			// Limit CPU decompression/upsampling work to one small row batch per
+			// frame. The first draw can therefore keep using the original model
+			// while the atlas/style textures are prepared incrementally.
+			if (!SDHLT_TakePrepareBudget(frameCount))
+				continue;
+
+			if (!prepared.pending)
+			{
+				std::map<unsigned int, SDHLTModelLightmapLayer>::const_iterator nextLayer =
+					data.layers.begin();
+				for (size_t layerIndex = 0; layerIndex < prepared.layers.size() && nextLayer != data.layers.end(); ++layerIndex)
+					++nextLayer;
+				if (nextLayer == data.layers.end())
+				{
+					prepared.failed = true;
+					continue;
+				}
+				if (nextLayer->second.mask.size() != (samplePixels + 7u) / 8u ||
+					!SDHLT_UnpackStyleIndices(nextLayer->second, prepared.pendingSampleIndices, samplePixels))
+				{
+					prepared.failed = true;
+					gEngfuncs.Con_DPrintf("SDHLT lightmaps: invalid indexed style data for instance %d material %d\n",
+						instanceId, ti);
+					continue;
+				}
+				prepared.pendingStyleId = nextLayer->first;
+				prepared.pendingNextRow = 0;
+				prepared.pendingPixels.assign(fullPixels * 4u, 0u);
+				prepared.pending = true;
+			}
+
+			std::map<unsigned int, SDHLTModelLightmapLayer>::const_iterator pendingLayer =
+				data.layers.find(prepared.pendingStyleId);
+			if (pendingLayer == data.layers.end() ||
+				prepared.pendingSampleIndices.size() != samplePixels ||
+				prepared.pendingPixels.size() != fullPixels * 4u)
+			{
+				prepared.failed = true;
+				continue;
+			}
+
+			const unsigned int rowsPerBatch = SDHLT_PrepareRowsPerBatch(data.textureWidth, data.textureHeight);
+			const unsigned int endRow = SDHLT_PrepareBatchEnd(
+				prepared.pendingNextRow, rowsPerBatch, data.textureHeight);
+			for (unsigned int y = prepared.pendingNextRow; y < endRow; ++y)
+			for (unsigned int x = 0; x < data.textureWidth; ++x)
+			{
+				const float sx = ((x + 0.5f) * data.sampleWidth / data.textureWidth) - 0.5f;
+				const float sy = ((y + 0.5f) * data.sampleHeight / data.textureHeight) - 0.5f;
+				int x0 = (int)floor(sx);
+				int y0 = (int)floor(sy);
+				float fx = sx - x0;
+				float fy = sy - y0;
+				int x1, y1;
+				unsigned int sample[4];
+				float weights[4], coverage = 0.0f;
+				const size_t dst = (size_t)y * data.textureWidth + x;
+				if (x0 < 0) { x0 = 0; fx = 0.0f; }
+				if (y0 < 0) { y0 = 0; fy = 0.0f; }
+				x1 = x0 + 1; y1 = y0 + 1;
+				if (x1 >= (int)data.sampleWidth) x1 = (int)data.sampleWidth - 1;
+				if (y1 >= (int)data.sampleHeight) y1 = (int)data.sampleHeight - 1;
+				sample[0] = (unsigned int)y0 * data.sampleWidth + x0;
+				sample[1] = (unsigned int)y0 * data.sampleWidth + x1;
+				sample[2] = (unsigned int)y1 * data.sampleWidth + x0;
+				sample[3] = (unsigned int)y1 * data.sampleWidth + x1;
+				weights[0] = (1.0f - fx) * (1.0f - fy);
+				weights[1] = fx * (1.0f - fy);
+				weights[2] = (1.0f - fx) * fy;
+				weights[3] = fx * fy;
+				for (int n = 0; n < 4; ++n)
+					if (pendingLayer->second.mask[sample[n] >> 3] & (1u << (sample[n] & 7u)))
+						coverage += weights[n];
+				if (coverage > 0.000001f)
+				{
+					for (int channel = 0; channel < 3; ++channel)
+					{
+						float value = 0.0f;
+						for (int n = 0; n < 4; ++n)
+						{
+							if (pendingLayer->second.mask[sample[n] >> 3] & (1u << (sample[n] & 7u)))
+							{
+								const unsigned int paletteIndex = prepared.pendingSampleIndices[sample[n]];
+								value += pendingLayer->second.palette[paletteIndex * 3u + channel] * weights[n];
+							}
+						}
+						value /= coverage;
+						if (value < 0.0f) value = 0.0f;
+						if (value > 255.0f) value = 255.0f;
+						prepared.pendingPixels[dst * 4u + channel] = (unsigned char)(value + 0.5f);
+					}
+				}
+				prepared.pendingPixels[dst * 4u + 3u] = 255u;
+			}
+			prepared.pendingNextRow = endRow;
+
+			if (prepared.pendingNextRow >= data.textureHeight)
+			{
+				char layerName[256];
+				snprintf(layerName, sizeof(layerName), "*sdhl4_lm_%04d_%02d_%02u",
+					instanceId, ti, prepared.pendingStyleId);
+				const int layerTexture = g_SDHLTRenderAPI->GL_CreateTexture(
+					layerName, (int)data.textureWidth, (int)data.textureHeight,
+					&prepared.pendingPixels[0],
+					(texFlags_t)(TF_COLORMAP | TF_NOMIPMAP));
+				if (layerTexture <= 0)
+				{
+					prepared.failed = true;
+					prepared.pending = false;
+					prepared.pendingSampleIndices.clear();
+					prepared.pendingPixels.clear();
+					continue;
+				}
+				SDHLTModelLightmapPreparedLayer preparedLayer;
+				preparedLayer.textureIndex = layerTexture;
+				prepared.layers.push_back(preparedLayer);
+				g_SDHLTOwnedBakedTextures[instanceId].push_back((unsigned int)layerTexture);
+				g_SDHLTBakedTextureBytes += fullPixels * 4u;
+				prepared.pending = false;
+				prepared.pendingSampleIndices.clear();
+				prepared.pendingPixels.clear();
+			}
+			if (prepared.layers.size() != data.layers.size())
+				continue;
+		}
+
+		if (prepared.layers.size() != currentScales.size())
+			continue;
+
+		int outputTexture = 0;
+		if (isNewOutput)
+		{
+			const unsigned long long outputBytes = (unsigned long long)fullPixels * 4ull;
+			if (outputBytes > (unsigned long long)(SDHLT_MAX_BAKED_TEXTURE_BYTES - g_SDHLTBakedTextureBytes))
+				continue;
+
+			std::vector<unsigned char> blank(fullPixels * 4u, 0);
+			const bool hasAlpha = !data.alphaMask.empty() ||
+				(sourceTextures && (sourceTextures[ti].flags & STUDIO_NF_TRANSPARENT) != 0);
+			texFlags_t flags = (texFlags_t)(TF_COLORMAP | TF_NOMIPMAP | TF_ALLOW_NEAREST);
+			if (hasAlpha)
+				flags = (texFlags_t)(flags | TF_HAS_ALPHA);
+			char outputName[256];
+			snprintf(outputName, sizeof(outputName), "*sdhl4_%04d_%02d", instanceId, ti);
+			outputTexture = g_SDHLTRenderAPI->GL_CreateTexture(
+				outputName, (int)data.textureWidth, (int)data.textureHeight, &blank[0], flags);
+			if (outputTexture <= 0)
+				continue;
+		}
+		else
+			outputTexture = existingTexture->second;
+
+		SDHLTModelLightmapPreparedTexture& preparedTexture = prepared;
+		if (!SDHLT_RenderGPUStyleComposite(sourceTexture, outputTexture,
+			preparedTexture, currentScales, data.textureWidth, data.textureHeight))
+		{
+			if (isNewOutput)
+				g_SDHLTRenderAPI->GL_FreeTexture((unsigned int)outputTexture);
+			continue;
+		}
+
+		if (isNewOutput)
+		{
+			g_SDHLTBakedTextureIndices[instanceId][ti] = outputTexture;
+			g_SDHLTOwnedBakedTextures[instanceId].push_back((unsigned int)outputTexture);
+			g_SDHLTBakedTextureBytes += fullPixels * 4u;
+		}
+		g_SDHLTLastStyleValues[instanceId][ti] = currentScales;
+		++updatedCount;
+	}
+
+	if (g_SDHLTBakedTextureIndices[instanceId].empty())
+		return false;
+	if (updatedCount)
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: GPU-composited %u SDML v4 material atlas texture(s) for instance %d from live lightstyles\n",
+			updatedCount, instanceId);
+	return true;
+}
+
+
+static bool SDHLT_AreAllBSPXBakedTexturesReady()
+{
+	if (g_SDHLTBSPXParserActive || !g_SDHLTMapLoadAttempted ||
+		g_SDHLTModelLightmapRecords.empty() || g_SDHLTBSPXRecordCount == 0)
+		return false;
+
+	for (std::map<int, std::map<int, SDHLTModelLightmapRecord> >::const_iterator instance =
+		g_SDHLTModelLightmapRecords.begin(); instance != g_SDHLTModelLightmapRecords.end(); ++instance)
+	{
+		std::map<int, std::map<int, SDHLTModelLightmapPreparedTexture> >::const_iterator preparedInstance =
+			g_SDHLTPreparedStyleTextures.find(instance->first);
+		std::map<int, std::map<int, int> >::const_iterator bakedInstance =
+			g_SDHLTBakedTextureIndices.find(instance->first);
+		std::map<int, std::map<int, int> >::const_iterator albedoInstance =
+			g_SDHLTAlbedoAtlasIndices.find(instance->first);
+		std::map<int, std::map<int, std::vector<int> > >::const_iterator styleInstance =
+			g_SDHLTLastStyleValues.find(instance->first);
+
+		if (preparedInstance == g_SDHLTPreparedStyleTextures.end() ||
+			bakedInstance == g_SDHLTBakedTextureIndices.end() ||
+			albedoInstance == g_SDHLTAlbedoAtlasIndices.end() ||
+			styleInstance == g_SDHLTLastStyleValues.end())
+			return false;
+
+		for (std::map<int, SDHLTModelLightmapRecord>::const_iterator record =
+			instance->second.begin(); record != instance->second.end(); ++record)
+		{
+			std::map<int, SDHLTModelLightmapPreparedTexture>::const_iterator prepared =
+				preparedInstance->second.find(record->first);
+			std::map<int, int>::const_iterator baked = bakedInstance->second.find(record->first);
+			std::map<int, int>::const_iterator albedo = albedoInstance->second.find(record->first);
+			std::map<int, std::vector<int> >::const_iterator styles =
+				styleInstance->second.find(record->first);
+
+			if (prepared == preparedInstance->second.end() ||
+				baked == bakedInstance->second.end() || baked->second <= 0 ||
+				albedo == albedoInstance->second.end() || albedo->second <= 0 ||
+				styles == styleInstance->second.end() ||
+				!prepared->second.albedoReady || prepared->second.albedoPending ||
+				prepared->second.pending || prepared->second.failed ||
+				prepared->second.layers.size() != record->second.layers.size() ||
+				styles->second.size() != record->second.layers.size())
+				return false;
+		}
+	}
+	return true;
+}
+
+void SDHLT_FrameUpdate(double time)
+{
+#if OPENGL_AVAILABLE
+	model_t* worldModel = IEngineStudio.GetModelByIndex ?
+		IEngineStudio.GetModelByIndex(1) : NULL;
+	void* worldData = worldModel ? worldModel->cache.data : NULL;
+	bool mapReloaded = g_SDHLTHaveFrameTime && time + 0.25 < g_SDHLTLastFrameTime;
+
+	// Some map commands keep the same BSP path and do not reset HUD frame time.
+	// The world-model/cache pointer change is an additional reload signal.
+	if (g_SDHLTLastWorldModel && worldModel != g_SDHLTLastWorldModel)
+		mapReloaded = true;
+	if (g_SDHLTLastWorldData && worldData != g_SDHLTLastWorldData)
+		mapReloaded = true;
+
+	if (mapReloaded)
+	{
+		SDHLT_ClearModelLightmapState();
+		g_SDHLTLoadedMap.clear();
+		g_SDHLTMapLoadAttempted = false;
+		g_SDHLTMapLastAttemptFrame = -100000;
+		gEngfuncs.Con_DPrintf("SDHLT lightmaps: world model/client time changed; reloading BSPX cache\n");
+	}
+	g_SDHLTLastWorldModel = worldModel;
+	g_SDHLTLastWorldData = worldData;
+
+	g_SDHLTHaveFrameTime = true;
+	g_SDHLTLastFrameTime = time;
+	++g_SDHLTFrameSerial;
+
+	// Queue and parse BSPX from the regular client frame, not from the first
+	// visible model draw. Preparation can then finish before any tagged model
+	// switches to its baked atlas.
+	SDHLT_LoadModelLightmapRecords(g_SDHLTFrameSerial);
+
+	for (std::map<int, std::map<int, SDHLTModelLightmapRecord> >::const_iterator instance =
+		g_SDHLTModelLightmapRecords.begin(); instance != g_SDHLTModelLightmapRecords.end(); ++instance)
+		SDHLT_CreateBakedTextures(instance->first, NULL, g_SDHLTFrameSerial);
+
+	const bool ready = SDHLT_AreAllBSPXBakedTexturesReady();
+	if (ready && !g_SDHLTReadyLogged)
+	{
+		g_SDHLTReadyLogged = true;
+		gEngfuncs.Con_Printf("SDHLT lightmaps: all %u BSPX material atlases are prepared; enabling them together\n",
+			g_SDHLTBSPXRecordCount);
+	}
+	g_SDHLTAllTexturesReady = ready;
+#else
+	(void)time;
+#endif
+}
+
+static bool SDHLT_StudioRangeValid(int modelLength, int offset, size_t bytes)
+{
+	return modelLength > 0 && offset > 0 && (unsigned int)offset <= (unsigned int)modelLength &&
+		bytes <= (size_t)((unsigned int)modelLength - (unsigned int)offset);
+}
+
+// Build the exact set of S/T field offsets found inside MDL triangle-command
+// streams. A BSPX remap is allowed to patch only one of these fields.
+static bool SDHLT_BuildValidCommandUVOffsets(
+	studiohdr_t* hdr, unsigned char* modelData, std::set<unsigned int>& validOffsets)
+{
+	if (!hdr || !modelData || (unsigned char*)hdr != modelData ||
+		hdr->ident != IDSTUDIOHEADER || hdr->version != STUDIO_VERSION ||
+		hdr->length <= 0 || hdr->numbodyparts <= 0 ||
+		hdr->numbodyparts > MAXSTUDIOBODYPARTS ||
+		!SDHLT_StudioRangeValid(hdr->length, hdr->bodypartindex,
+			(size_t)hdr->numbodyparts * sizeof(mstudiobodyparts_t)))
+		return false;
+
+	mstudiobodyparts_t* bodyparts =
+		(mstudiobodyparts_t*)(modelData + hdr->bodypartindex);
+	for (int bodyIndex = 0; bodyIndex < hdr->numbodyparts; ++bodyIndex)
+	{
+		const mstudiobodyparts_t& body = bodyparts[bodyIndex];
+		if (body.nummodels <= 0 || body.nummodels > MAXSTUDIOMODELS ||
+			!SDHLT_StudioRangeValid(hdr->length, body.modelindex,
+				(size_t)body.nummodels * sizeof(mstudiomodel_t)))
+			return false;
+
+		mstudiomodel_t* models = (mstudiomodel_t*)(modelData + body.modelindex);
+		for (int modelIndex = 0; modelIndex < body.nummodels; ++modelIndex)
+		{
+			const mstudiomodel_t& model = models[modelIndex];
+			if (model.nummesh < 0 || model.nummesh > MAXSTUDIOMESHES)
+				return false;
+			if (model.nummesh == 0)
+				continue;
+			if (!SDHLT_StudioRangeValid(hdr->length, model.meshindex,
+				(size_t)model.nummesh * sizeof(mstudiomesh_t)))
+				return false;
+
+			mstudiomesh_t* meshes = (mstudiomesh_t*)(modelData + model.meshindex);
+			for (int meshIndex = 0; meshIndex < model.nummesh; ++meshIndex)
+			{
+				const mstudiomesh_t& mesh = meshes[meshIndex];
+				if (mesh.numtris < 0)
+					return false;
+				if (mesh.numtris == 0)
+					continue;
+				if (!SDHLT_StudioRangeValid(hdr->length, mesh.triindex, 2u))
+					return false;
+
+				size_t cursor = (size_t)mesh.triindex;
+				unsigned int triangleCount = 0;
+				bool terminated = false;
+				while (cursor + sizeof(short) <= (size_t)hdr->length)
+				{
+					short signedCount = 0;
+					memcpy(&signedCount, modelData + cursor, sizeof(signedCount));
+					cursor += sizeof(short);
+					if (signedCount == 0)
+					{
+						terminated = true;
+						break;
+					}
+
+					const int vertexCount = signedCount < 0 ? -(int)signedCount : (int)signedCount;
+					if (vertexCount < 3)
+						return false;
+					const size_t commandBytes = (size_t)vertexCount * 4u * sizeof(short);
+					if (commandBytes > (size_t)hdr->length - cursor)
+						return false;
+					if ((unsigned int)(vertexCount - 2) > 0xFFFFFFFFu - triangleCount)
+						return false;
+					triangleCount += (unsigned int)(vertexCount - 2);
+
+					for (int vertex = 0; vertex < vertexCount; ++vertex)
+					{
+						const unsigned int uvOffset = (unsigned int)(cursor + (size_t)vertex * 4u * sizeof(short) +
+							2u * sizeof(short));
+						validOffsets.insert(uvOffset);
+					}
+					cursor += commandBytes;
+				}
+				if (!terminated || triangleCount != (unsigned int)mesh.numtris)
+					return false;
+			}
+		}
+	}
+	return !validOffsets.empty();
+}
+
+
+void SDHLT_ReloadLightmaps_f(void)
+{
+#if OPENGL_AVAILABLE
+	SDHLT_ClearModelLightmapState();
+	g_SDHLTLoadedMap.clear();
+	g_SDHLTMapLoadAttempted=false;
+	g_SDHLTMapLastAttemptFrame=-100000;
+	g_SDHLTLastWorldModel = NULL;
+	g_SDHLTLastWorldData = NULL;
+	g_SDHLTHaveFrameTime = false;
+	gEngfuncs.Con_Printf("SDHLT lightmaps: cache cleared; BSPX will be reloaded on the next client frame\n");
+#else
+	gEngfuncs.Con_Printf("SDHLT lightmaps: OpenGL renderer is unavailable\n");
+#endif
+}
+
+#endif
+
+#if !OPENGL_AVAILABLE
+void SDHLT_ReloadLightmaps_f(void)
+{
+	gEngfuncs.Con_Printf("SDHLT lightmaps: this build has no OpenGL renderer\n");
+}
 #endif
 
 extern cvar_t* cl_righthand;
@@ -1297,7 +2926,8 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 		// get remap colors
 		SetRemapColors();
 
-		if (HasFullbrightSupportInEngine() || IEngineStudio.IsHardware() != 1 || !StudioGetFullbright(m_pRenderModel))
+		if ((SDHLT_IsTaggedEntity(m_pCurrentEntity) && m_nTopColor == 0 && m_nBottomColor == 0) ||
+			HasFullbrightSupportInEngine() || IEngineStudio.IsHardware() != 1 || !StudioGetFullbright(m_pRenderModel))
 		{
 			lighting.plightvec = dir;
 			SetupLighting(lighting);
@@ -1823,6 +3453,170 @@ StudioRenderFinal_Hardware
 
 ====================
 */
+bool CStudioModelRenderer::StudioApplyBSPXBakedTextures(std::vector<int>& originalIndices)
+{
+#if OPENGL_AVAILABLE
+	if (!m_pCurrentEntity || !SDHLT_IsTaggedEntity(m_pCurrentEntity) || !m_pStudioHeader ||
+		!m_pRenderModel || !m_pRenderModel->cache.data || m_nTopColor || m_nBottomColor ||
+		!g_SDHLTAllTexturesReady)
+		return false;
+
+	const int id = (int)((unsigned int)m_pCurrentEntity->curstate.iuser1 & 0xFFFFu);
+	std::map<int, std::map<int, SDHLTModelLightmapRecord> >::const_iterator instanceRecords =
+		g_SDHLTModelLightmapRecords.find(id);
+	if (instanceRecords == g_SDHLTModelLightmapRecords.end())
+		return false;
+
+	studiohdr_t* hdr = (studiohdr_t*)m_pStudioHeader;
+	unsigned char* modelData = (unsigned char*)m_pRenderModel->cache.data;
+	if ((unsigned char*)hdr != modelData || hdr->length <= 0 ||
+		hdr->numtextures <= 0 || hdr->numtextures > MAXSTUDIOSKINS ||
+		!SDHLT_StudioRangeValid(hdr->length, hdr->textureindex,
+			(size_t)hdr->numtextures * sizeof(mstudiotexture_t)))
+		return false;
+
+	mstudiotexture_t* tex = (mstudiotexture_t*)(modelData + hdr->textureindex);
+	std::set<unsigned int> validCommandUVOffsets;
+	if (!SDHLT_BuildValidCommandUVOffsets(hdr, modelData, validCommandUVOffsets))
+		return false;
+
+	// Validate the full remap table before changing the MDL. Never partially
+	// patch a model when a BSPX offset is stale, duplicated, or not an S/T field.
+	std::set<unsigned int> usedCommandUVOffsets;
+	for (std::map<int, SDHLTModelLightmapRecord>::const_iterator record =
+		instanceRecords->second.begin(); record != instanceRecords->second.end(); ++record)
+	{
+		const int textureIndex = record->first;
+		if (textureIndex < 0 || textureIndex >= hdr->numtextures ||
+			tex[textureIndex].width != (int)record->second.sourceTextureWidth ||
+			tex[textureIndex].height != (int)record->second.sourceTextureHeight ||
+			tex[textureIndex].index <= 0 ||
+			g_SDHLTBakedTextureIndices[id].find(textureIndex) == g_SDHLTBakedTextureIndices[id].end())
+			return false;
+
+		for (size_t uvIndex = 0; uvIndex < record->second.uvMap.size(); ++uvIndex)
+		{
+			const unsigned int offset = record->second.uvMap[uvIndex].offset;
+			if (validCommandUVOffsets.find(offset) == validCommandUVOffsets.end() ||
+				!usedCommandUVOffsets.insert(offset).second)
+			{
+				if (g_SDHLTInvalidInstances.insert(id).second)
+					gEngfuncs.Con_Printf("SDHLT lightmaps: rejected unsafe or duplicate MDL UV remap offsets for instance %d\n", id);
+				return false;
+			}
+		}
+	}
+	if (usedCommandUVOffsets.empty())
+		return false;
+
+	originalIndices.assign((size_t)hdr->numtextures * 4u, 0);
+	bool changed = false;
+
+	for (int i = 0; i < hdr->numtextures; ++i)
+	{
+		const size_t stateIndex = (size_t)i * 4u;
+		originalIndices[stateIndex + 0] = tex[i].index;
+		originalIndices[stateIndex + 1] = tex[i].width;
+		originalIndices[stateIndex + 2] = tex[i].height;
+		{
+			unsigned int originalFlags = SDHLT_GetStudioTextureFlags(&tex[i]);
+			memcpy(&originalIndices[stateIndex + 3], &originalFlags, sizeof(originalFlags));
+		}
+		std::map<int, int>::const_iterator baked = g_SDHLTBakedTextureIndices[id].find(i);
+		if (baked == g_SDHLTBakedTextureIndices[id].end())
+			continue;
+
+		tex[i].index = baked->second;
+		std::map<int, SDHLTModelLightmapRecord>::const_iterator record =
+			g_SDHLTModelLightmapRecords[id].find(i);
+		if (record != g_SDHLTModelLightmapRecords[id].end())
+		{
+			tex[i].width = (int)record->second.textureWidth;
+			tex[i].height = (int)record->second.textureHeight;
+			unsigned int textureFlags = SDHLT_GetStudioTextureFlags(&tex[i]);
+			if (record->second.uvFormat == 1u)
+				textureFlags |= (unsigned int)STUDIO_NF_UV_COORDS;
+			else
+				textureFlags &= ~(unsigned int)STUDIO_NF_UV_COORDS;
+			SDHLT_SetStudioTextureFlags(&tex[i], textureFlags);
+		}
+		changed = true;
+	}
+
+	// Patch only the MDL command-vertex S/T pairs belonging to atlas materials.
+	// The complete model is drawn before the original command bytes are restored.
+	{
+		std::map<int, SDHLTModelLightmapRecord>& records = g_SDHLTModelLightmapRecords[id];
+		for (std::map<int, SDHLTModelLightmapRecord>::const_iterator record = records.begin();
+			record != records.end(); ++record)
+		{
+			const int textureIndex = record->first;
+			if (g_SDHLTBakedTextureIndices[id].find(textureIndex) == g_SDHLTBakedTextureIndices[id].end())
+				continue;
+			for (size_t uvIndex = 0; uvIndex < record->second.uvMap.size(); ++uvIndex)
+			{
+				const SDHLTModelLightmapUVEntry& uv = record->second.uvMap[uvIndex];
+				unsigned int oldPacked = 0;
+				memcpy(&oldPacked, modelData + uv.offset, sizeof(oldPacked));
+				originalIndices.push_back((int)uv.offset);
+				originalIndices.push_back((int)oldPacked);
+				unsigned short packedUV[2];
+				packedUV[0] = uv.u;
+				packedUV[1] = uv.v;
+				memcpy(modelData + uv.offset, packedUV, sizeof(packedUV));
+				changed = true;
+			}
+		}
+	}
+
+	if (changed && g_SDHLTLoggedInstances.insert(id).second)
+		gEngfuncs.Con_Printf("SDHLT lightmaps: using SDML v4 atlas/albedo textures and independent UVs for instance %d (single geometry pass)\n", id);
+	return changed;
+#else
+	return false;
+#endif
+}
+
+void CStudioModelRenderer::StudioRestoreBSPXBakedTextures(const std::vector<int>& originalIndices)
+{
+#if OPENGL_AVAILABLE
+	if (!m_pRenderModel || !m_pRenderModel->cache.data || !m_pStudioHeader ||
+		(unsigned char*)m_pStudioHeader != (unsigned char*)m_pRenderModel->cache.data)
+		return;
+	studiohdr_t* hdr = (studiohdr_t*)m_pStudioHeader;
+	const size_t textureStateCount = (size_t)hdr->numtextures * 4u;
+	if (originalIndices.size() < textureStateCount)
+		return;
+
+	unsigned char* modelData = (unsigned char*)m_pRenderModel->cache.data;
+	mstudiotexture_t* tex = (mstudiotexture_t*)(modelData + hdr->textureindex);
+	for (int i = 0; i < hdr->numtextures; ++i)
+	{
+		const size_t stateIndex = (size_t)i * 4u;
+		tex[i].index = originalIndices[stateIndex + 0];
+		tex[i].width = originalIndices[stateIndex + 1];
+		tex[i].height = originalIndices[stateIndex + 2];
+		{
+			unsigned int originalFlags = 0;
+			memcpy(&originalFlags, &originalIndices[stateIndex + 3], sizeof(originalFlags));
+			SDHLT_SetStudioTextureFlags(&tex[i], originalFlags);
+		}
+	}
+
+	// The remaining values are offset/value pairs storing the original four
+	// bytes of each validated command-vertex S/T pair.
+	for (size_t i = textureStateCount; i + 1u < originalIndices.size(); i += 2u)
+	{
+		const unsigned int offset = (unsigned int)originalIndices[i];
+		const unsigned int packed = (unsigned int)originalIndices[i + 1u];
+		if (offset == 0 || offset > (unsigned int)hdr->length ||
+			4u > (unsigned int)hdr->length - offset)
+			continue;
+		memcpy(modelData + offset, &packed, sizeof(packed));
+	}
+#endif
+}
+
 void CStudioModelRenderer::StudioRenderFinal_Hardware()
 {
 	int i;
@@ -1841,6 +3635,10 @@ void CStudioModelRenderer::StudioRenderFinal_Hardware()
 	}
 	else
 	{
+		// Switch the complete model atomically. Applying the BSPX UV remap once
+		// avoids repeatedly modifying the shared MDL command stream per bodypart.
+		std::vector<int> originalBakedTextureIndices;
+		const bool usingEmbeddedBakedTexture = StudioApplyBSPXBakedTextures(originalBakedTextureIndices);
 		for (i = 0; i < m_pStudioHeader->numbodyparts; i++)
 		{
 			IEngineStudio.StudioSetupModel(i, (void**)&m_pBodyPart, (void**)&m_pSubModel);
@@ -1858,6 +3656,8 @@ void CStudioModelRenderer::StudioRenderFinal_Hardware()
 			if (m_reinforceNoneCulling)
 				gEngfuncs.pTriAPI->CullFace(TRI_NONE);
 		}
+		if (usingEmbeddedBakedTexture)
+			StudioRestoreBSPXBakedTextures(originalBakedTextureIndices);
 	}
 
 	if (m_pCvarDrawEntities->value == 4)
@@ -2189,6 +3989,16 @@ void CStudioModelRenderer::SetRemapColorsForPlayer()
 
 void CStudioModelRenderer::SetupLighting(alight_t& lighting)
 {
+	if (SDHLT_IsTaggedEntity(m_pCurrentEntity) && IEngineStudio.IsHardware() == 1 &&
+		m_nTopColor == 0 && m_nBottomColor == 0)
+	{
+		lighting.color = Vector(1.0f, 1.0f, 1.0f);
+		lighting.ambientlight = 255;
+		lighting.shadelight = 0;
+		IEngineStudio.StudioSetupLighting(&lighting);
+		return;
+	}
+
 	IEngineStudio.StudioDynamicLight(m_pCurrentEntity, &lighting);
 
 	if (m_pCurrentEntity->curstate.effects & EF_MODEL_BRIGHT)

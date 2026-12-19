@@ -6,6 +6,7 @@
 //=============================================================================
 
 #pragma once
+#include <vector>
 #if !defined ( STUDIOMODELRENDERER_H )
 #define STUDIOMODELRENDERER_H
 
@@ -92,6 +93,9 @@ public:
 	// GL&D3D vs. Software renderer finishing functions
 	virtual void StudioRenderFinal_Software();
 	virtual void StudioRenderFinal_Hardware();
+	// SDML v4 temporarily swaps packed per-material atlas textures and per-corner UVs for one studio draw.
+	bool StudioApplyBSPXBakedTextures(std::vector<int>& originalIndices);
+	void StudioRestoreBSPXBakedTextures(const std::vector<int>& originalIndices);
 
 	// Player specific data
 	// Determine pitch and blending amounts for players
@@ -215,5 +219,7 @@ public:
 	bool m_reinforceNoneCulling;
 	int m_nCachedFrameCount;
 };
+
+void SDHLT_FrameUpdate(double time);
 
 #endif // STUDIOMODELRENDERER_H
