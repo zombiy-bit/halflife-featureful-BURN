@@ -2870,10 +2870,12 @@ void PM_PlayerMove( qboolean server )
 		}
 	}
 
-	PM_ApplyHL2SpeedMode();
 	PM_UpdateStepSound();
-
 	PM_Duck();
+
+	// PM_Duck finalizes this frame's crouch/uncrouch state. Select the HL2
+	// speed profile only after that transition has been resolved.
+	PM_ApplyHL2SpeedMode();
 	
 	// Don't run ladder code if dead or on a train
 	if( !pmove->dead && !( pmove->flags & FL_ONTRAIN ) )
