@@ -129,9 +129,8 @@ kbutton_t	in_score;
 kbutton_t	in_break;
 kbutton_t	in_graph;  // Display the netgraph
 
-// Sprint is edge-requested like HL2: a valid key press starts it, a key
-// release stops it, and entering a disallowed movement mode cancels it
-// silently. Landing and ordinary airborne movement are both valid.
+// Acceleration follows the physical key state. Eligibility is checked on every
+// usercmd so a held key can start or resume sprint as soon as movement allows it.
 static bool g_accelerationRequested = false;
 static bool g_accelerationActive = false;
 
@@ -980,10 +979,10 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 
 		gEngfuncs.SetViewAngles( (float *)viewangles );
 
-		// If sprint becomes unavailable because the player enters a disallowed
-		// mode, cancel it silently. Airborne movement and landing remain valid.
-		if (g_accelerationRequested && !CanRequestAcceleration())
-			g_accelerationRequested = false;
+		// Retry acceleration every usercmd while the physical key is held.
+		// Disallowed modes pause sprint without clearing the key state; sprint
+		// resumes automatically on the first frame that becomes valid again.
+		g_accelerationRequested = (in_speed.state & 1) && CanRequestAcceleration();
 		g_accelerationActive = g_accelerationRequested;
 
 		const bool movementIsSuppressed =
