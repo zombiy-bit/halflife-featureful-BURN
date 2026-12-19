@@ -2867,9 +2867,9 @@ void PM_PlayerMove( qboolean server )
 	}
 
 	PM_UpdateStepSound();
+	PM_ApplyMovementSpeedParameters();
 
 	PM_Duck();
-	PM_ApplyMovementSpeedParameters();
 	
 	// Don't run ladder code if dead or on a train
 	if( !pmove->dead && !( pmove->flags & FL_ONTRAIN ) )
