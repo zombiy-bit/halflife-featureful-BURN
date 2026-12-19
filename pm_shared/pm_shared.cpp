@@ -80,8 +80,8 @@ playermove_t *pmove = NULL;
 #define PLAYER_DUCKING_MULTIPLIER	0.333f
 
 // Half-Life 2 movement speed profile (inches per second).
-static const float PM_HL2_NORMAL_SPEED = 190.0f;
-static const float PM_HL2_SPRINT_SPEED = 320.0f;
+static const float PM_HL2_NORMAL_SPEED = 245.0f;
+static const float PM_HL2_SPRINT_SPEED = 370.0f;
 
 // double to float warning
 #if _MSC_VER
@@ -466,7 +466,11 @@ void PM_UpdateStepSound()
 	//  sound right away - we just started moving in new level.
 	if( ( fLadder || ( pmove->onground != -1 ) ) && ( Length( pmove->velocity ) > 0.0f ) && ( speed >= velwalk || !pmove->flTimeStepSound ) )
 	{
-		fWalking = speed < velrun;		
+		// Keep the ordinary movement cadence independent of velocity direction:
+		// strafing alone must not switch to sprint footsteps. Only a valid active
+		// acceleration request selects the faster cadence outside duck/ladder modes.
+		fWalking = ((pmove->flags & FL_DUCKING) || fLadder) ?
+			(speed < velrun) : !PM_CanAccelerate();		
 
 		//VectorCopy( pmove->origin, center );
 		VectorCopy( pmove->origin, knee );
