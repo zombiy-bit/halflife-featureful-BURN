@@ -986,6 +986,8 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 			g_accelerationRequested = false;
 		g_accelerationActive = g_accelerationRequested;
 
+		const bool movementIsSuppressed =
+			(gHUD.m_suppressedCapabilities & PLAYER_SUPPRESS_MOVEMENT) != 0;
 		if (!movementIsSuppressed)
 		{
 			if( in_strafe.state & 1 )
