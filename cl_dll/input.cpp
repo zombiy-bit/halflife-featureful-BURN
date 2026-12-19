@@ -933,6 +933,7 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 		const bool movementIsSuppressed = (gHUD.m_suppressedCapabilities & PLAYER_SUPPRESS_MOVEMENT) != 0;
 		const bool accelerationRequested = (in_speed.state & 1) != 0;
 		const bool accelerationAllowed =
+			!g_accelerationDeniedUntilRelease &&
 			!movementIsSuppressed && g_iAlive && !gHUD.m_iIntermission &&
 			!gHUD.m_onRope && !(in_walk.state & 1) && !(in_duck.state & 1) &&
 			!(in_use.state & 1) && autofuncs::canAccelerate();
@@ -940,11 +941,9 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 		g_accelerationActive = accelerationRequested && accelerationAllowed;
 		if (accelerationRequested && !accelerationAllowed)
 		{
-			if (autofuncs::player.valid && !g_accelerationDeniedUntilRelease)
-			{
+			if (!g_accelerationDeniedUntilRelease)
 				PlaySound("common/wpn_denyselect.wav", 0.4f);
-				g_accelerationDeniedUntilRelease = true;
-			}
+			g_accelerationDeniedUntilRelease = true;
 		}
 		else if (!accelerationRequested)
 		{
