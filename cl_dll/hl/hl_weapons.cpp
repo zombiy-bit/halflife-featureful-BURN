@@ -591,9 +591,19 @@ Animate weapon model
 */
 void CBasePlayerWeapon::SendWeaponAnim( int iAnim, int body )
 {
+	const int previousAnimation = m_pPlayer->pev->weaponanim;
 	iAnim = ResolveWeaponAnimationForSprint(m_pPlayer, iAnim);
-	m_pPlayer->pev->weaponanim = iAnim;
 
+	// Configurable weapons may request another random idle while sprinting.
+	// Keep the current looping run-idle alive instead of restarting it.
+	if ((m_pPlayer->pev->button & IN_ACCELERATE) &&
+		iAnim == g_weaponSprintIdle.runIdleSequence &&
+		previousAnimation == iAnim && HUD_GetWeaponAnim() == iAnim)
+	{
+		return;
+	}
+
+	m_pPlayer->pev->weaponanim = iAnim;
 	HUD_SendWeaponAnim( iAnim, body, 0 );
 }
 
