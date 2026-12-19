@@ -1455,13 +1455,13 @@ static bool SDHLT_AreAllBSPXBakedTexturesReady()
 	for (std::map<int, std::map<int, SDHLTModelLightmapRecord> >::const_iterator instance =
 		g_SDHLTModelLightmapRecords.begin(); instance != g_SDHLTModelLightmapRecords.end(); ++instance)
 	{
-		std::map<int, SDHLTModelLightmapPreparedTexture>::const_iterator preparedInstance =
+		std::map<int, std::map<int, SDHLTModelLightmapPreparedTexture> >::const_iterator preparedInstance =
 			g_SDHLTPreparedStyleTextures.find(instance->first);
-		std::map<int, int>::const_iterator bakedInstance =
+		std::map<int, std::map<int, int> >::const_iterator bakedInstance =
 			g_SDHLTBakedTextureIndices.find(instance->first);
-		std::map<int, int>::const_iterator albedoInstance =
+		std::map<int, std::map<int, int> >::const_iterator albedoInstance =
 			g_SDHLTAlbedoAtlasIndices.find(instance->first);
-		std::map<int, std::vector<int> >::const_iterator styleInstance =
+		std::map<int, std::map<int, std::vector<int> > >::const_iterator styleInstance =
 			g_SDHLTLastStyleValues.find(instance->first);
 
 		if (preparedInstance == g_SDHLTPreparedStyleTextures.end() ||
@@ -1558,7 +1558,7 @@ static bool SDHLT_BuildValidCommandUVOffsets(
 	studiohdr_t* hdr, unsigned char* modelData, std::set<unsigned int>& validOffsets)
 {
 	if (!hdr || !modelData || (unsigned char*)hdr != modelData ||
-		hdr->id != IDSTUDIOHEADER || hdr->version != STUDIO_VERSION ||
+		hdr->ident != IDSTUDIOHEADER || hdr->version != STUDIO_VERSION ||
 		hdr->length <= 0 || hdr->numbodyparts <= 0 ||
 		hdr->numbodyparts > MAXSTUDIOBODYPARTS ||
 		!SDHLT_StudioRangeValid(hdr->length, hdr->bodypartindex,
