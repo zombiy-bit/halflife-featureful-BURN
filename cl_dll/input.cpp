@@ -114,7 +114,8 @@ kbutton_t	in_lookdown;
 kbutton_t	in_moveleft;
 kbutton_t	in_moveright;
 kbutton_t	in_strafe;
-kbutton_t	in_speed;
+kbutton_t	in_speed; // Shift / acceleration
+kbutton_t	in_walk;  // Alt / legacy walk mode
 kbutton_t	in_use;
 kbutton_t	in_jump;
 kbutton_t	in_attack;
@@ -127,6 +128,10 @@ kbutton_t	in_alt1;
 kbutton_t	in_score;
 kbutton_t	in_break;
 kbutton_t	in_graph;  // Display the netgraph
+
+// The deny sound is emitted once per rejected Shift hold, not every frame.
+static bool g_accelerationDeniedUntilRelease = false;
+static bool g_accelerationActive = false;
 
 typedef struct kblist_s
 {
@@ -142,10 +147,23 @@ namespace autofuncs
 static cvar_t* cl_autojump;
 
 static struct {
+	bool valid = false;
 	bool onground = false;
 	bool inwater = false;
-	bool walking = true; // Movetype == MOVETYPE_WALK. Filters out noclip, being on ladder, etc.
+	bool walking = true; // MOVETYPE_WALK; filters out noclip and ladders.
+	bool ducking = false;
+	bool frozen = false;
+	bool ontrain = false;
+	bool dead = false;
+	bool spectator = false;
 } player;
+
+static bool canAccelerate()
+{
+	return player.valid && player.onground && !player.inwater && player.walking &&
+		!player.ducking && !player.frozen && !player.ontrain &&
+		!player.dead && !player.spectator;
+}
 
 static void handle_autojump(usercmd_t* cmd)
 {
@@ -172,11 +190,24 @@ static void handle_autojump(usercmd_t* cmd)
 }
 }
 
-void pm_update_player_info(int onground, int inwater, int walking)
+void pm_update_player_movement_state(
+	int onground, int inwater, int walking, int ducking,
+	int frozen, int ontrain, int dead, int spectator)
 {
+	autofuncs::player.valid = true;
 	autofuncs::player.onground = (onground != 0);
 	autofuncs::player.inwater = (inwater != 0);
 	autofuncs::player.walking = (walking != 0);
+	autofuncs::player.ducking = (ducking != 0);
+	autofuncs::player.frozen = (frozen != 0);
+	autofuncs::player.ontrain = (ontrain != 0);
+	autofuncs::player.dead = (dead != 0);
+	autofuncs::player.spectator = (spectator != 0);
+}
+
+void pm_update_player_info(int onground, int inwater, int walking)
+{
+	pm_update_player_movement_state(onground, inwater, walking, 0, 0, 0, 0, 0);
 }
 
 /*
@@ -605,6 +636,18 @@ void IN_SpeedDown()
 void IN_SpeedUp()
 {
 	KeyUp( &in_speed );
+	g_accelerationDeniedUntilRelease = false;
+	g_accelerationActive = false;
+}
+
+void IN_WalkDown()
+{
+	KeyDown( &in_walk );
+}
+
+void IN_WalkUp()
+{
+	KeyUp( &in_walk );
 }
 
 void IN_StrafeDown()
@@ -820,7 +863,7 @@ void CL_AdjustAngles( float frametime, float *viewangles )
 	float speed;
 	float up, down;
 
-	if( in_speed.state & 1 )
+	if( in_walk.state & 1 )
 	{
 		speed = frametime * cl_anglespeedkey->value;
 	}
@@ -887,6 +930,25 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 		gEngfuncs.SetViewAngles( (float *)viewangles );
 
 		const bool movementIsSuppressed = (gHUD.m_suppressedCapabilities & PLAYER_SUPPRESS_MOVEMENT) != 0;
+		const bool accelerationRequested = (in_speed.state & 1) != 0;
+		const bool accelerationAllowed =
+			!movementIsSuppressed && g_iAlive && !gHUD.m_iIntermission &&
+			!gHUD.m_onRope && !(in_walk.state & 1) && !(in_duck.state & 1) &&
+			!(in_use.state & 1) && autofuncs::canAccelerate();
+
+		g_accelerationActive = accelerationRequested && accelerationAllowed;
+		if (accelerationRequested && !accelerationAllowed)
+		{
+			if (autofuncs::player.valid && !g_accelerationDeniedUntilRelease)
+			{
+				PlaySound("common/wpn_denyselect.wav", 0.4f);
+				g_accelerationDeniedUntilRelease = true;
+			}
+		}
+		else if (!accelerationRequested)
+		{
+			g_accelerationDeniedUntilRelease = false;
+		}
 
 		if (!movementIsSuppressed)
 		{
@@ -909,27 +971,53 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 			}
 		}
 
-		// adjust for speed key
-		if( in_speed.state & 1 )
+		// Walking remains the old low-speed mode; Shift acceleration is
+		// independent and never multiplies lateral or vertical input.
+		if( in_walk.state & 1 )
 		{
 			cmd->forwardmove *= cl_movespeedkey->value;
 			cmd->sidemove *= cl_movespeedkey->value;
 			cmd->upmove *= cl_movespeedkey->value;
 		}
 
-		// clip to maxspeed
 		spd = gEngfuncs.GetClientMaxspeed();
 		if( spd != 0.0f )
 		{
-			// scale the 3 speeds so that the total velocity is not > cl.maxspeed
-			float fmov = sqrt( ( cmd->forwardmove * cmd->forwardmove ) + ( cmd->sidemove * cmd->sidemove ) + ( cmd->upmove * cmd->upmove ) );
-
-			if( fmov > spd )
+			if (g_accelerationActive)
 			{
-				float fratio = spd / fmov;
-				cmd->forwardmove *= fratio;
-				cmd->sidemove *= fratio;
-				cmd->upmove *= fratio;
+				const float normalStrafeLimit = spd * 0.70f;
+				if (cmd->sidemove > normalStrafeLimit)
+					cmd->sidemove = normalStrafeLimit;
+				else if (cmd->sidemove < -normalStrafeLimit)
+					cmd->sidemove = -normalStrafeLimit;
+
+				cmd->forwardmove *= 2.0f;
+				const float accelerationLimit = spd * 1.40f;
+				const float moveSpeed = sqrt(
+					cmd->forwardmove * cmd->forwardmove +
+					cmd->sidemove * cmd->sidemove +
+					cmd->upmove * cmd->upmove);
+				if (moveSpeed > accelerationLimit && moveSpeed > 0.0f)
+				{
+					const float ratio = accelerationLimit / moveSpeed;
+					cmd->forwardmove *= ratio;
+					cmd->sidemove *= ratio;
+					cmd->upmove *= ratio;
+				}
+			}
+			else
+			{
+				const float moveSpeed = sqrt(
+					cmd->forwardmove * cmd->forwardmove +
+					cmd->sidemove * cmd->sidemove +
+					cmd->upmove * cmd->upmove);
+				if (moveSpeed > spd && moveSpeed > 0.0f)
+				{
+					const float ratio = spd / moveSpeed;
+					cmd->forwardmove *= ratio;
+					cmd->sidemove *= ratio;
+					cmd->upmove *= ratio;
+				}
 			}
 		}
 
@@ -1077,6 +1165,11 @@ int CL_ButtonBits( int bResetState )
 		bits |= IN_ALT1;
 	}
 
+	if (g_accelerationActive)
+	{
+		bits |= IN_ACCELERATE;
+	}
+
 	if( in_score.state & 3 )
 	{
 		bits |= IN_SCORE;
@@ -1166,6 +1259,10 @@ void InitInput()
 	gEngfuncs.pfnAddCommand( "-moveright", IN_MoverightUp );
 	gEngfuncs.pfnAddCommand( "+speed", IN_SpeedDown );
 	gEngfuncs.pfnAddCommand( "-speed", IN_SpeedUp );
+	gEngfuncs.pfnAddCommand( "+accelerate", IN_SpeedDown );
+	gEngfuncs.pfnAddCommand( "-accelerate", IN_SpeedUp );
+	gEngfuncs.pfnAddCommand( "+walk", IN_WalkDown );
+	gEngfuncs.pfnAddCommand( "-walk", IN_WalkUp );
 	gEngfuncs.pfnAddCommand( "+attack", IN_AttackDown );
 	gEngfuncs.pfnAddCommand( "-attack", IN_AttackUp );
 	gEngfuncs.pfnAddCommand( "+attack2", IN_Attack2Down );
