@@ -106,7 +106,13 @@ static bool IsNormalWeaponIdleSequence(int sequenceIndex, const mstudioseqdesc_t
 	}
 
 	const mstudioseqdesc_t& sequence = sequences[sequenceIndex];
-	return sequence.activity == ACT_IDLE || strnicmp(sequence.label, "idle", 4) == 0;
+	if (sequence.activity == ACT_IDLE)
+		return true;
+
+	// Older weapon models often omit activity tags. Use the conventional
+	// "idle..." label only when the sequence has no explicit activity, so an
+	// attack/reload sequence can never be mistaken for an idle by its name.
+	return sequence.activity == ACT_RESET && strnicmp(sequence.label, "idle", 4) == 0;
 }
 
 static bool GetWeaponViewModelSequences(
