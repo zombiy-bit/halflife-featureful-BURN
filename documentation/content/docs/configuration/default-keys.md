@@ -16,9 +16,9 @@ The BURN movement controls use this mechanism too: `SHIFT` is the default accele
 ## BURN movement controls
 
 - **Shift** holds acceleration. The existing `+speed` command remains an alias, so a pre-existing Shift-to-`+speed` bind continues to work.
-- **Left Alt** is the default `+walk` key. It retains the original low-speed walk multiplier and its slower view-turning behavior.
-- Normal ground run speed is reduced to 70% of the previous cap. Acceleration raises the forward/back movement cap to twice that reduced run speed; pure lateral strafe remains capped at normal run speed.
-- Acceleration is ground-only. It is rejected during walk mode, crouch/duck, water, ladder, noclip, train, frozen/dead/spectator states, use interactions, rope movement, or movement-suppressed states. A rejected Shift hold plays `common/wpn_denyselect.wav` locally once until Shift is released.
+- **Left Alt** is the default `+walk` key. It selects the HL2-style walk speed of 150 units/second and keeps the slower view-turning behavior.
+- Movement uses the standard HL2 speed profile: **150** units/second walking, **190** normal movement, and **320** sprinting. Forward, diagonal and lateral movement share one vector-length cap; there is no separate strafe multiplier. Existing weapon-specific speed restrictions remain in effect.
+- Sprint works during ordinary jumps and falls and stays active when landing. It is rejected during walk mode, crouch/duck, water, ladder, noclip, train, frozen/dead/spectator states, use interactions, rope movement, and movement-suppressed states. If one of those conditions starts while sprint is held, sprint is silently cancelled and requires a fresh press to restart. Pressing Shift while sprint is unavailable plays `common/wpn_denyselect.wav` locally once; state changes while Shift is already held do not play the deny sound.
 - Ordinary ground running uses a fixed 450 ms step interval; acceleration uses 550 ms. Walking, crouching, water and ladder footsteps retain their existing material-specific timing.
 
 Another problem with Half-Life's config distributed by default is that it doesn't specify any keys bound to `slot6`, `slot7`, etc. commands. Which means that if you want to use weapon slots past 5 (which is possible in Featureful SDK) you also face the problem of players not being able to directly use these slots unless they change their settings.
