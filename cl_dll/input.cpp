@@ -207,7 +207,9 @@ void pm_update_player_movement_state(
 
 void pm_update_player_info(int onground, int inwater, int walking)
 {
-	pm_update_player_movement_state(onground, inwater, walking, 0, 0, 0, 0, 0);
+	autofuncs::player.onground = (onground != 0);
+	autofuncs::player.inwater = (inwater != 0);
+	autofuncs::player.walking = (walking != 0);
 }
 
 /*
