@@ -159,6 +159,9 @@ static bool PM_CanAccelerate()
 
 static bool PM_UsesHL2PlayerMovement()
 {
+	if (FBitSet(PM_GetSuppressedCapabilities(pmove->player_index), PLAYER_SUPPRESS_MOVEMENT))
+		return false;
+
 	return pmove->movetype == MOVETYPE_WALK &&
 		pmove->waterlevel == WL_NotInWater &&
 		!g_onladder &&
