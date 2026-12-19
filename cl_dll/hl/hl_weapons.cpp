@@ -236,7 +236,10 @@ static int StartWeaponNormalIdleTransition(
 
 static int ResolveWeaponAnimationForSprint(CBasePlayer* pPlayer, int animation)
 {
-	if (!g_runfuncs || !pPlayer || !pPlayer->pev)
+	// Keep the predicted weapon animation state deterministic on every
+	// prediction pass. HUD_SendWeaponAnim itself suppresses duplicate effects
+	// when g_runfuncs is false.
+	if (!pPlayer || !pPlayer->pev)
 		return animation;
 
 	cl_entity_t* viewModel = nullptr;
