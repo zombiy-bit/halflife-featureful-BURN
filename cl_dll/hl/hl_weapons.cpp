@@ -27,6 +27,9 @@
 #include "pm_defs.h"
 #include "event_api.h"
 #include "r_efx.h"
+#include "studio.h"
+#include "r_studioint.h"
+#include "../../dlls/activity.h"
 
 #include "../com_weapons.h"
 #include "../demo.h"
@@ -37,6 +40,7 @@
 
 extern globalvars_t *gpGlobals;
 extern int g_iUser1;
+extern engine_studio_api_t IEngineStudio;
 
 // Pool of client side entities/entvars_t
 static entvars_t ev[MAX_WEAPONS+1];
@@ -54,6 +58,359 @@ int g_irunninggausspred = 0;
 Vector g_vPlayerVelocity;
 
 Vector previousorigin;
+
+namespace
+{
+enum class WeaponSprintIdlePhase
+{
+	None,
+	ToRun,
+	Run,
+	ToIdle
+};
+
+struct WeaponSprintIdleCache
+{
+	model_t* model = nullptr;
+	bool scanned = false;
+	int runIdleSequence = -1;
+	int idleToRunSequence = -1;
+	int runToIdleSequence = -1;
+	int normalIdleSequence = -1;
+	int transitionSequence = -1;
+	WeaponSprintIdlePhase phase = WeaponSprintIdlePhase::None;
+};
+
+static WeaponSprintIdleCache g_weaponSprintIdle;
+
+static void ResetWeaponSprintIdleCache()
+{
+	g_weaponSprintIdle = WeaponSprintIdleCache{};
+}
+
+static bool IsWeaponSequenceNamed(const mstudioseqdesc_t& sequence, const char* name)
+{
+	return stricmp(sequence.label, name) == 0;
+}
+
+static bool IsNormalWeaponIdleSequence(int sequenceIndex, const mstudioseqdesc_t* sequences, int sequenceCount)
+{
+	if (sequenceIndex < 0 || sequenceIndex >= sequenceCount)
+		return false;
+
+	if (sequenceIndex == g_weaponSprintIdle.runIdleSequence ||
+		sequenceIndex == g_weaponSprintIdle.idleToRunSequence ||
+		sequenceIndex == g_weaponSprintIdle.runToIdleSequence)
+	{
+		return false;
+	}
+
+	const mstudioseqdesc_t& sequence = sequences[sequenceIndex];
+	return sequence.activity == ACT_IDLE || strnicmp(sequence.label, "idle", 4) == 0;
+}
+
+static bool GetWeaponViewModelSequences(
+	cl_entity_t*& viewModel, studiohdr_t*& header, mstudioseqdesc_t*& sequences)
+{
+	viewModel = gEngfuncs.GetViewModel();
+	if (!viewModel || !viewModel->model || !IEngineStudio.Mod_Extradata)
+		return false;
+
+	header = static_cast<studiohdr_t*>(IEngineStudio.Mod_Extradata(viewModel->model));
+	if (!header || header->id != IDSTUDIOHEADER || header->version != STUDIO_VERSION ||
+		header->numseq <= 0 || header->numseq > MAXSTUDIOSEQUENCES ||
+		header->seqindex < static_cast<int>(sizeof(studiohdr_t)) ||
+		header->seqindex > header->length)
+	{
+		return false;
+	}
+
+	const size_t sequenceBytes = sizeof(mstudioseqdesc_t) * static_cast<size_t>(header->numseq);
+	if (sequenceBytes > static_cast<size_t>(header->length - header->seqindex))
+		return false;
+
+	sequences = reinterpret_cast<mstudioseqdesc_t*>(
+		reinterpret_cast<unsigned char*>(header) + header->seqindex);
+
+	if (g_weaponSprintIdle.model != viewModel->model)
+	{
+		ResetWeaponSprintIdleCache();
+		g_weaponSprintIdle.model = viewModel->model;
+	}
+
+	if (!g_weaponSprintIdle.scanned)
+	{
+		int namedRunIdle = -1;
+		int activityRunIdle = -1;
+
+		for (int i = 0; i < header->numseq; ++i)
+		{
+			const mstudioseqdesc_t& sequence = sequences[i];
+
+			if (IsWeaponSequenceNamed(sequence, "idle_run") &&
+				(sequence.flags & STUDIO_LOOPING))
+			{
+				namedRunIdle = i;
+			}
+			else if (sequence.activity == ACT_RUN &&
+				(sequence.flags & STUDIO_LOOPING) && activityRunIdle < 0)
+			{
+				activityRunIdle = i;
+			}
+
+			if (IsWeaponSequenceNamed(sequence, "idle_to_run") &&
+				!(sequence.flags & STUDIO_LOOPING))
+			{
+				g_weaponSprintIdle.idleToRunSequence = i;
+			}
+			else if (IsWeaponSequenceNamed(sequence, "run_to_idle") &&
+				!(sequence.flags & STUDIO_LOOPING))
+			{
+				g_weaponSprintIdle.runToIdleSequence = i;
+			}
+		}
+
+		g_weaponSprintIdle.runIdleSequence =
+			namedRunIdle >= 0 ? namedRunIdle : activityRunIdle;
+		g_weaponSprintIdle.scanned = true;
+	}
+
+	return g_weaponSprintIdle.runIdleSequence >= 0;
+}
+
+static int StartWeaponRunIdleTransition()
+{
+	if (g_weaponSprintIdle.idleToRunSequence >= 0)
+	{
+		g_weaponSprintIdle.phase = WeaponSprintIdlePhase::ToRun;
+		g_weaponSprintIdle.transitionSequence = g_weaponSprintIdle.idleToRunSequence;
+		return g_weaponSprintIdle.transitionSequence;
+	}
+
+	g_weaponSprintIdle.phase = WeaponSprintIdlePhase::Run;
+	g_weaponSprintIdle.transitionSequence = -1;
+	return g_weaponSprintIdle.runIdleSequence;
+}
+
+static int StartWeaponNormalIdleTransition(
+	const mstudioseqdesc_t* sequences, int sequenceCount)
+{
+	int normalIdle = g_weaponSprintIdle.normalIdleSequence;
+	if (!IsNormalWeaponIdleSequence(normalIdle, sequences, sequenceCount))
+	{
+		normalIdle = -1;
+		for (int i = 0; i < sequenceCount; ++i)
+		{
+			if (IsNormalWeaponIdleSequence(i, sequences, sequenceCount))
+			{
+				normalIdle = i;
+				break;
+			}
+		}
+		g_weaponSprintIdle.normalIdleSequence = normalIdle;
+	}
+
+	if (normalIdle < 0)
+	{
+		g_weaponSprintIdle.phase = WeaponSprintIdlePhase::Run;
+		return g_weaponSprintIdle.runIdleSequence;
+	}
+
+	if (g_weaponSprintIdle.runToIdleSequence >= 0)
+	{
+		g_weaponSprintIdle.phase = WeaponSprintIdlePhase::ToIdle;
+		g_weaponSprintIdle.transitionSequence = g_weaponSprintIdle.runToIdleSequence;
+		return g_weaponSprintIdle.transitionSequence;
+	}
+
+	g_weaponSprintIdle.phase = WeaponSprintIdlePhase::None;
+	g_weaponSprintIdle.transitionSequence = -1;
+	return normalIdle;
+}
+
+static int ResolveWeaponAnimationForSprint(CBasePlayer* pPlayer, int animation)
+{
+	if (!g_runfuncs || !pPlayer || !pPlayer->pev)
+		return animation;
+
+	cl_entity_t* viewModel = nullptr;
+	studiohdr_t* header = nullptr;
+	mstudioseqdesc_t* sequences = nullptr;
+	if (!GetWeaponViewModelSequences(viewModel, header, sequences) ||
+		animation < 0 || animation >= header->numseq)
+	{
+		ResetWeaponSprintIdleCache();
+		return animation;
+	}
+
+	const bool accelerating = (pPlayer->pev->button & IN_ACCELERATE) != 0;
+
+	if (IsNormalWeaponIdleSequence(animation, sequences, header->numseq))
+	{
+		g_weaponSprintIdle.normalIdleSequence = animation;
+
+		if (g_weaponSprintIdle.phase == WeaponSprintIdlePhase::ToRun ||
+			g_weaponSprintIdle.phase == WeaponSprintIdlePhase::ToIdle)
+		{
+			return g_weaponSprintIdle.transitionSequence;
+		}
+
+		if (accelerating)
+		{
+			if (g_weaponSprintIdle.phase == WeaponSprintIdlePhase::Run)
+				return g_weaponSprintIdle.runIdleSequence;
+
+			return StartWeaponRunIdleTransition();
+		}
+
+		if (g_weaponSprintIdle.phase == WeaponSprintIdlePhase::Run)
+			return StartWeaponNormalIdleTransition(sequences, header->numseq);
+
+		g_weaponSprintIdle.phase = WeaponSprintIdlePhase::None;
+		g_weaponSprintIdle.transitionSequence = -1;
+		return animation;
+	}
+
+	if (animation == g_weaponSprintIdle.runIdleSequence)
+	{
+		if (accelerating)
+		{
+			g_weaponSprintIdle.phase = WeaponSprintIdlePhase::Run;
+			g_weaponSprintIdle.transitionSequence = -1;
+			return animation;
+		}
+
+		return StartWeaponNormalIdleTransition(sequences, header->numseq);
+	}
+
+	if (animation == g_weaponSprintIdle.idleToRunSequence ||
+		animation == g_weaponSprintIdle.runToIdleSequence)
+	{
+		return animation;
+	}
+
+	// Any non-idle animation (attack, reload, deploy, holster, mode switch,
+	// etc.) cancels the run-idle overlay. The next idle request can start it again.
+	g_weaponSprintIdle.phase = WeaponSprintIdlePhase::None;
+	g_weaponSprintIdle.transitionSequence = -1;
+	g_weaponSprintIdle.normalIdleSequence = -1;
+	return animation;
+}
+
+static void PlayWeaponSprintIdleSequence(int sequence)
+{
+	if (!g_runfuncs || !player.pev || sequence < 0 || !player.m_pActiveItem)
+		return;
+
+	player.pev->weaponanim = sequence;
+	HUD_SendWeaponAnim(sequence, player.m_pActiveItem->ViewModelBody(), 0);
+}
+
+static bool IsWeaponTransitionFinished(
+	const cl_entity_t* viewModel, int transitionSequence)
+{
+	return viewModel && viewModel->curstate.sequence == transitionSequence &&
+		viewModel->curstate.frame >= 254;
+}
+
+static void UpdateWeaponSprintIdleAnimation()
+{
+	if (!g_runfuncs || !player.pev || !player.m_pActiveItem)
+		return;
+
+	cl_entity_t* viewModel = nullptr;
+	studiohdr_t* header = nullptr;
+	mstudioseqdesc_t* sequences = nullptr;
+	if (!GetWeaponViewModelSequences(viewModel, header, sequences) ||
+		player.pev->weaponanim < 0 || player.pev->weaponanim >= header->numseq)
+	{
+		ResetWeaponSprintIdleCache();
+		return;
+	}
+
+	const bool accelerating = (player.pev->button & IN_ACCELERATE) != 0;
+	const int currentSequence = player.pev->weaponanim;
+
+	if (g_weaponSprintIdle.phase == WeaponSprintIdlePhase::ToRun)
+	{
+		if (currentSequence != g_weaponSprintIdle.transitionSequence)
+		{
+			g_weaponSprintIdle.phase = WeaponSprintIdlePhase::None;
+			g_weaponSprintIdle.transitionSequence = -1;
+		}
+		else if (IsWeaponTransitionFinished(viewModel, g_weaponSprintIdle.transitionSequence))
+		{
+			g_weaponSprintIdle.phase = WeaponSprintIdlePhase::Run;
+			g_weaponSprintIdle.transitionSequence = -1;
+			PlayWeaponSprintIdleSequence(g_weaponSprintIdle.runIdleSequence);
+
+			if (!accelerating)
+				PlayWeaponSprintIdleSequence(StartWeaponNormalIdleTransition(sequences, header->numseq));
+		}
+		return;
+	}
+
+	if (g_weaponSprintIdle.phase == WeaponSprintIdlePhase::ToIdle)
+	{
+		if (currentSequence != g_weaponSprintIdle.transitionSequence)
+		{
+			g_weaponSprintIdle.phase = WeaponSprintIdlePhase::None;
+			g_weaponSprintIdle.transitionSequence = -1;
+		}
+		else if (IsWeaponTransitionFinished(viewModel, g_weaponSprintIdle.transitionSequence))
+		{
+			const int normalIdle = g_weaponSprintIdle.normalIdleSequence;
+			g_weaponSprintIdle.phase = WeaponSprintIdlePhase::None;
+			g_weaponSprintIdle.transitionSequence = -1;
+
+			if (accelerating)
+				PlayWeaponSprintIdleSequence(StartWeaponRunIdleTransition());
+			else if (IsNormalWeaponIdleSequence(normalIdle, sequences, header->numseq))
+				PlayWeaponSprintIdleSequence(normalIdle);
+		}
+		return;
+	}
+
+	if (accelerating)
+	{
+		if (currentSequence == g_weaponSprintIdle.runIdleSequence)
+		{
+			g_weaponSprintIdle.phase = WeaponSprintIdlePhase::Run;
+			return;
+		}
+
+		if (IsNormalWeaponIdleSequence(currentSequence, sequences, header->numseq))
+		{
+			g_weaponSprintIdle.normalIdleSequence = currentSequence;
+			PlayWeaponSprintIdleSequence(StartWeaponRunIdleTransition());
+			return;
+		}
+	}
+	else
+	{
+		if (currentSequence == g_weaponSprintIdle.runIdleSequence ||
+			g_weaponSprintIdle.phase == WeaponSprintIdlePhase::Run)
+		{
+			PlayWeaponSprintIdleSequence(
+				StartWeaponNormalIdleTransition(sequences, header->numseq));
+			return;
+		}
+
+		if (IsNormalWeaponIdleSequence(currentSequence, sequences, header->numseq))
+		{
+			g_weaponSprintIdle.normalIdleSequence = currentSequence;
+			g_weaponSprintIdle.phase = WeaponSprintIdlePhase::None;
+			g_weaponSprintIdle.transitionSequence = -1;
+			return;
+		}
+	}
+
+	// Do not touch weapon actions or any other non-idle animation.
+	g_weaponSprintIdle.phase = WeaponSprintIdlePhase::None;
+	g_weaponSprintIdle.transitionSequence = -1;
+	g_weaponSprintIdle.normalIdleSequence = -1;
+}
+}
 
 /*
 ======================
@@ -228,6 +585,7 @@ Animate weapon model
 */
 void CBasePlayerWeapon::SendWeaponAnim( int iAnim, int body )
 {
+	iAnim = ResolveWeaponAnimationForSprint(m_pPlayer, iAnim);
 	m_pPlayer->pev->weaponanim = iAnim;
 
 	HUD_SendWeaponAnim( iAnim, body, 0 );
@@ -709,6 +1067,10 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 			}
 		}
 	}
+
+	// Update the first-person weapon idle only when the current animation is
+	// an idle. Action animations retain priority and are never replaced.
+	UpdateWeaponSprintIdleAnimation();
 
 	// Copy in results of prediction code
 	to->client.viewmodel = player.pev->viewmodel;
