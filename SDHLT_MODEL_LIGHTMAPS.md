@@ -53,5 +53,6 @@ This releases the BSPX-created engine texture objects, clears the client's parse
 - Geometry projection is accepted only for very-near-planar charts whose projected triangles do not overlap. Curved, folded, or self-overlapping charts fall back to source UV mapping rather than generating a folded geometric atlas.
 - Chart connectivity is now scoped to an MDL material slot. If any eligible diffuse facet in a material lacks a safe UV remap, the compiler leaves that entire material slot on its original texture rather than partially switching it to an atlas.
 - The SDML v4 BSPX record format and client SDK parser are unchanged.
+- SDHLT-burn v4.6.5 improves polygon-seam sampling without changing SDML v4: duplicated mesh edges with matching source S/T can be joined into one chart; low-resolution texels accumulate fractional triangle coverage; lightmap upscaling filters within one chart owner; and ray origins use an outward-oriented geometric face normal with a 0.05-unit near-hit threshold for model blockers.
 - Baked shading uses the model's default sequence pose; static props are the intended target.
 - **SDML v4 is required.** Old test BSPs using helper MDLs or SDML v2/v3 must be recompiled with the v4 compiler.
