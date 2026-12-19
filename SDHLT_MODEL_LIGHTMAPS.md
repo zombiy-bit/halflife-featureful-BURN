@@ -47,7 +47,8 @@ This releases the BSPX-created engine texture objects, clears the client's parse
 - Only styles exported by SDHLRAD can affect the model at runtime.
 - The FBO pass redraws the complete material atlas when a referenced style changes. The model geometry itself is still submitted once.
 - BSPX loading begins before the first tagged model draw, but reading the BSP file itself remains synchronous and may still cause a short stall.
-- SDHLT-burn v4.6.2 derives atlas coordinates from 3D geometry for planar and near-planar source UV charts, then resamples the original material albedo into the new atlas layout. This removes source texture UV stretch from baked-lighting coordinates on those charts. Strongly curved or folded charts retain source-UV mapping as a safe fallback; arbitrary curved-surface unwrapping is not implemented.
-- The v4.6.2 compiler scales atlas gutters with `-mdllightres` and tracks UV-chart ownership during lightmap dilation, preventing samples from bleeding from one atlas island into another. The BSPX SDML v4 record format is unchanged.
+- SDHLT-burn v4.6.2 introduced geometry-derived atlas coordinates for planar and near-planar source UV charts, with source-albedo resampling and chart-owner-aware dilation. Strongly curved or folded charts retain source-UV mapping as a safe fallback.
+- SDHLT-burn v4.6.3 aligns geometric atlas axes to the average 3D source S/T gradient directions and derives isotropic texel density from source UV area versus 3D surface area. This avoids the arbitrary atlas rotation and the severe downsampling caused by the earlier fixed one-texel-per-world-unit density. The compiler logs the derived texel-density range for each model.
+- The SDML v4 BSPX record format and client SDK parser are unchanged.
 - Baked shading uses the model's default sequence pose; static props are the intended target.
 - **SDML v4 is required.** Old test BSPs using helper MDLs or SDML v2/v3 must be recompiled with the v4 compiler.
