@@ -159,7 +159,7 @@ static bool PM_UsesNormalGroundMovement()
 		!g_onladder &&
 		!(pmove->flags & (FL_DUCKING | FL_FROZEN | FL_ONTRAIN)) &&
 		!pmove->bInDuck &&
-		!(pmove->cmd.buttons & IN_DUCK) &&
+		!(pmove->cmd.buttons & (IN_DUCK | IN_USE)) &&
 		!pmove->dead && !pmove->spectator && pmove->iuser1 <= 0;
 }
 
