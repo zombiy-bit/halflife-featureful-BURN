@@ -675,7 +675,7 @@ void IN_SpeedDown()
 	{
 		g_accelerationRequested = false;
 		g_accelerationActive = false;
-		if (autofuncs::player.valid && g_iAlive)
+		if (autofuncs::player.valid || g_iAlive)
 			PlaySound("common/wpn_denyselect.wav", 0.4f);
 	}
 }
