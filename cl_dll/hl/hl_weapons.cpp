@@ -596,9 +596,16 @@ void CBasePlayerWeapon::SendWeaponAnim( int iAnim, int body )
 
 	// Configurable weapons may request another random idle while sprinting.
 	// Keep the current looping run-idle alive instead of restarting it.
-	if ((m_pPlayer->pev->button & IN_ACCELERATE) &&
-		iAnim == g_weaponSprintIdle.runIdleSequence &&
-		previousAnimation == iAnim && HUD_GetWeaponAnim() == iAnim)
+	const bool isCurrentOverlaySequence =
+		iAnim == g_weaponSprintIdle.runIdleSequence ||
+		(iAnim == g_weaponSprintIdle.transitionSequence &&
+			(g_weaponSprintIdle.phase == WeaponSprintIdlePhase::ToRun ||
+			 g_weaponSprintIdle.phase == WeaponSprintIdlePhase::ToIdle));
+
+	// Don't restart the looping run idle or its one-shot transition if a
+	// weapon's random-idle timer expires while that overlay is already playing.
+	if (isCurrentOverlaySequence && previousAnimation == iAnim &&
+		HUD_GetWeaponAnim() == iAnim)
 	{
 		return;
 	}
