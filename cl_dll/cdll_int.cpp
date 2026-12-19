@@ -64,6 +64,9 @@ IParticleMan *g_pParticleMan = NULL;
 render_api_t *g_SDHLTRenderAPI = NULL;
 extern void SDHLT_ReloadLightmaps_f(void);
 extern void SDHLT_FrameUpdate(double time);
+extern void pm_update_player_movement_state(
+	int onground, int inwater, int walking, int ducking,
+	int frozen, int ontrain, int dead, int spectator);
 
 void CL_LoadParticleMan();
 void CL_UnloadParticleMan();
@@ -532,6 +535,22 @@ char DLLEXPORT HUD_PlayerMoveTexture( char *name )
 void DLLEXPORT HUD_PlayerMove( struct playermove_s *ppmove, int server )
 {
 	PM_Move( ppmove, server );
+
+	if (!server)
+	{
+		const bool ducking = (ppmove->flags & FL_DUCKING) ||
+			ppmove->bInDuck || (ppmove->cmd.buttons & IN_DUCK);
+		const bool spectator = ppmove->spectator || ppmove->iuser1 > 0;
+		pm_update_player_movement_state(
+			ppmove->onground != -1,
+			ppmove->waterlevel > WL_NotInWater,
+			ppmove->movetype == MOVETYPE_WALK,
+			ducking,
+			(ppmove->flags & FL_FROZEN) != 0,
+			(ppmove->flags & FL_ONTRAIN) != 0,
+			ppmove->dead != 0,
+			spectator);
+	}
 }
 
 int DLLEXPORT Initialize( cl_enginefunc_t *pEnginefuncs, int iVersion )
