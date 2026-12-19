@@ -567,6 +567,28 @@ If not defined the [alt_idle](#alt_idle) or [idle_empty](#idle_empty) options ar
 
 Set `null` to remove the native weapon rules.
 
+## Sprint idle animation for weapon viewmodels
+
+When the local player is accelerating, the client can replace the weapon's ordinary idle animation with a looping run-idle animation. This is an animation-only overlay: it is activated only while the current viewmodel sequence is an idle. Attacks, reloads, deploy/holster, mode switches, and other non-idle animations keep full priority. Once an action finishes and the weapon returns to idle, the run-idle overlay is applied again if acceleration is still active. Random idle variants are also replaced, so they do not interrupt the run-idle loop.
+
+To enable it for a viewmodel:
+
+* Mark every ordinary idle/fidget sequence with `activity ACT_IDLE 1`. Legacy sequences with names beginning with `idle` are also recognized when they have no explicit activity.
+* Add one looping run-idle sequence. Name it `idle_run`, or mark it with the existing `activity ACT_RUN 1`.
+* For smooth blending in both directions, add two non-looping transition sequences named exactly `idle_to_run` and `run_to_idle`. The first transitions from the regular idle pose to the run-idle pose; the second transitions back. Without these optional sequences, the viewmodel switches directly between the two looping idles.
+
+Example QC layout (replace the animation source names with the sequences from your model):
+
+```
+$sequence "idle" "idle_source" fps 30 loop activity ACT_IDLE 1
+$sequence "idle_fidget" "fidget_source" fps 30 activity ACT_IDLE 1
+$sequence "idle_run" "run_idle_source" fps 30 loop activity ACT_RUN 1
+$sequence "idle_to_run" "idle_to_run_source" fps 30
+$sequence "run_to_idle" "run_to_idle_source" fps 30
+```
+
+The feature is optional and does not change weapons whose viewmodels do not provide a run-idle sequence. No weapon-template JSON property is required.
+
 ## fire
 
 Customize weapon firing options like delay between shots, fire spread and recoil. See [alt_fire](#alt_fire) for alternative fire.
