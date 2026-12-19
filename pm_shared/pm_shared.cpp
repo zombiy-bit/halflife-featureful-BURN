@@ -82,7 +82,7 @@ playermove_t *pmove = NULL;
 // Half-Life 2 movement speed profile (inches per second).
 static const float PM_HL2_WALK_SPEED = 150.0f;
 static const float PM_HL2_NORMAL_SPEED = 190.0f;
-static const float PM_HL2_SPRINT_SPEED = 320.0f
+static const float PM_HL2_SPRINT_SPEED = 320.0f;
 
 // double to float warning
 #if _MSC_VER
