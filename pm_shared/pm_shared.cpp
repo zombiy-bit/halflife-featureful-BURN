@@ -2723,6 +2723,23 @@ void PM_CheckParamters()
 		pmove->maxspeed = Q_min( maxspeed, pmove->maxspeed );
 	}
 
+	// Spectators return before PM_ApplyMovementSpeedParameters(); retain the
+	// legacy command cap for their independent spectator movement path.
+	if (pmove->spectator || pmove->iuser1 > 0)
+	{
+		const float commandSpeed = sqrt(
+			pmove->cmd.forwardmove * pmove->cmd.forwardmove +
+			pmove->cmd.sidemove * pmove->cmd.sidemove +
+			pmove->cmd.upmove * pmove->cmd.upmove);
+		if (commandSpeed > pmove->maxspeed && commandSpeed > 0.0f)
+		{
+			const float ratio = pmove->maxspeed / commandSpeed;
+			pmove->cmd.forwardmove *= ratio;
+			pmove->cmd.sidemove *= ratio;
+			pmove->cmd.upmove *= ratio;
+		}
+	}
+
 	if( pmove->flags & FL_FROZEN ||  pmove->flags & FL_ONTRAIN || pmove->dead )
 	{
 		pmove->cmd.forwardmove = 0;
