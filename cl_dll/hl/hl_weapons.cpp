@@ -181,7 +181,9 @@ static bool GetWeaponViewModelSequences(
 		g_weaponSprintIdle.scanned = true;
 	}
 
-	return g_weaponSprintIdle.runIdleSequence >= 0;
+	// A valid viewmodel without a run-idle sequence is cached as unsupported;
+	// callers leave its animations completely untouched.
+	return true;
 }
 
 static int StartWeaponRunIdleTransition()
@@ -251,6 +253,9 @@ static int ResolveWeaponAnimationForSprint(CBasePlayer* pPlayer, int animation)
 		ResetWeaponSprintIdleCache();
 		return animation;
 	}
+
+	if (g_weaponSprintIdle.runIdleSequence < 0)
+		return animation;
 
 	const bool accelerating = (pPlayer->pev->button & IN_ACCELERATE) != 0;
 
@@ -336,6 +341,9 @@ static void UpdateWeaponSprintIdleAnimation()
 		ResetWeaponSprintIdleCache();
 		return;
 	}
+
+	if (g_weaponSprintIdle.runIdleSequence < 0)
+		return;
 
 	const bool accelerating = (player.pev->button & IN_ACCELERATE) != 0;
 	const int currentSequence = player.pev->weaponanim;
