@@ -917,6 +917,7 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 	Vector viewangles;
 	static Vector oldangles;
 
+	g_accelerationActive = false;
 	if( active )
 	{
 		//memset( viewangles, 0, sizeof(vec3_t) );
