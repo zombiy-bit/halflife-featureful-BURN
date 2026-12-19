@@ -135,9 +135,9 @@ static fixed_vector<MatTexture, CTEXTURESMAX> gTextures;
 
 bool g_onladder = true;
 
-// Sprint/acceleration is a separate ground movement action. It is deliberately
-// excluded from crouch, water, ladder, noclip, train, frozen, spectator and
-// capability-suppressed movement so it never replaces those movement modes.
+// Sprint/acceleration is a separate HL2-style speed mode. It remains active
+// in normal airborne movement, but is excluded from crouch, water, ladders,
+// noclip, trains, frozen, spectator and capability-suppressed movement.
 static bool PM_CanAccelerate()
 {
 	if (!(pmove->cmd.buttons & IN_ACCELERATE))
@@ -157,7 +157,7 @@ static bool PM_CanAccelerate()
 	return true;
 }
 
-static bool PM_UsesNormalGroundMovement()
+static bool PM_UsesHL2PlayerMovement()
 {
 	return pmove->movetype == MOVETYPE_WALK &&
 		pmove->waterlevel == WL_NotInWater &&
@@ -180,7 +180,7 @@ static void PM_ApplyHL2SpeedMode()
 	if (pmove->onground != -1 && (pmove->cmd.buttons & IN_USE))
 		pmove->maxspeed *= (1.0f / 3.0f);
 
-	if (PM_UsesNormalGroundMovement())
+	if (PM_UsesHL2PlayerMovement())
 	{
 		const float movementSpeed = PM_CanAccelerate() ?
 			PM_HL2_SPRINT_SPEED : PM_HL2_NORMAL_SPEED;
@@ -504,7 +504,7 @@ void PM_UpdateStepSound()
 			const bool accelerating = PM_CanAccelerate();
 			const bool normalGroundRun = !accelerating &&
 				!fWalking && !flduck && !fLadder &&
-				PM_UsesNormalGroundMovement();
+				PM_UsesHL2PlayerMovement();
 
 			if (accelerating)
 			{
